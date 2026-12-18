@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+uploads/
+clips/
+proxies/
+reports/
+work/
+apk/
+*.pt
+config.json
+address.json
+*.log
+.DS_Store

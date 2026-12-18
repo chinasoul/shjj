@@ -1,0 +1,2367 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>上海交警 · 违法视频举报</title>
+<link rel="stylesheet" href="/static/leaflet.css">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f5f6f8; color: #222;
+         font: 14px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  main { max-width: 1560px; margin: 16px auto; padding: 0 20px 40px; }
+  .card { background: #fff; border-radius: 10px; padding: 16px; margin-bottom: 16px;
+          box-shadow: 0 1px 4px #0001; }
+  h2 { margin: 0 0 12px; font-size: 15px; color: #8a6d3b; }
+  video { width: 100%; max-height: 360px; background: #000; border-radius: 6px; }
+  #mainRow { display: flex; gap: 16px; align-items: flex-start; margin-top: 4px; }
+  #leftCol { flex: 1; min-width: 0; }
+  #formRow { display: flex; gap: 16px; align-items: flex-start; }
+  #formRow > .card { margin-bottom: 0; }
+  #addrCard { flex: 1.35; min-width: 0; }
+  #reportCard { flex: 1; min-width: 0; }
+  /* 用百分比而不是固定 430px：右侧一旦固定，滚动条出现或窗口变窄时左右比例就会变。
+     min-width:0 必须写，否则车牌裁图会把右侧撑宽（flex 子项默认 min-width:auto） */
+  #probe { flex: 0 0 28.9%; min-width: 0; background: #fafafa; border: 1px solid #eee;
+           border-radius: 8px; padding: 8px; }
+  .probe-title { font-size: 12px; color: #8a6d3b; margin-bottom: 6px; }
+  #probeWrap { position: relative; border-radius: 6px; overflow: hidden;
+               background: #f4f4f4; border: 1px dashed #ddd; min-height: 150px; }
+  #probeWrap.has-frame { background: #000; border-color: transparent; }
+  #probeFrame { display: block; width: 100%; }
+  #probeBoxes { position: absolute; left: 0; top: 0; width: 100%; height: 100%; cursor: crosshair; }
+  #probePlateBox { position: relative; display: none; height: 160px; margin-top: 8px;
+                   border-radius: 6px; background: #111; align-items: center;
+                   justify-content: center; gap: 6px; padding: 6px; overflow: hidden; }
+  #probePlateHint { position: absolute; color: #777; font-size: 12px; }
+  #probePlate, #probePlate2 { display: none; flex: 1; min-width: 0; height: 100%;
+                              object-fit: contain; }
+  .plate-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .plate-chip { padding: 5px 12px; border: 1px solid #ddd; border-radius: 14px; background: #fff;
+                color: #333; font-size: 14px; letter-spacing: 1px; cursor: pointer; }
+  .plate-chip.active { border-color: #f9a825; background: #fff8e1; color: #8a6d3b; }
+  .plate-votes { font-size: 11px; color: #999; margin-left: 6px; letter-spacing: 0; }
+  .plate-chip input { display: block; border: 0; padding: 0; margin: 0;
+                      background: transparent; font: inherit; color: inherit;
+                      letter-spacing: inherit; outline: none; text-align: center;
+                      line-height: inherit; }
+  @media (max-width: 1100px) {
+    #mainRow, #formRow { flex-direction: column; }
+    #probe { flex: none; width: 100%; }
+  }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  .row input:not([type]) { flex: 1; min-width: 180px; }
+  input, select, textarea { padding: 7px 9px; border: 1px solid #ccc; border-radius: 6px;
+                            font: inherit; background: #fff; }
+  textarea { width: 100%; min-height: 64px; resize: vertical; }
+  button { padding: 7px 14px; border: 1px solid #c9a86a; background: #fff; color: #8a6d3b;
+           border-radius: 6px; cursor: pointer; font: inherit; }
+  button:hover { background: #faf5ea; }
+  button.primary { background: #c9a86a; color: #fff; border-color: #c9a86a; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  #mapWrap { position: relative; margin: 10px 0; }
+  #map { height: 320px; border-radius: 6px; }
+  /* 左上角是 Leaflet 缩放按钮，搜索框从它右边开始；z-index 要高过地图图层和控件 */
+  #mapSearch { position: absolute; top: 10px; left: 54px; z-index: 1000; display: flex; gap: 6px;
+               width: min(360px, calc(100% - 64px)); }
+  #mapSearch input { flex: 1; min-width: 0; padding: 5px 9px; box-shadow: 0 1px 4px #0003; }
+  #mapSearch button { padding: 5px 12px; box-shadow: 0 1px 4px #0003; }
+  .addrLabel { font-weight: 600; color: #8a6d3b; white-space: nowrap; }
+  /* APP 通道地址只能从地图/候选里来，做成明显不可输入的样子 */
+  #address[readonly] { background: #f0f0f0; color: #555; border-color: #e0e0e0;
+                       cursor: default; outline: none; caret-color: transparent; }
+  .candidates { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .candidate { padding: 4px 10px; border: 1px solid #ddd; border-radius: 14px; background: #fff;
+               color: #333; font-size: 12px; }
+  .candidate.active { border-color: #c9a86a; background: #faf5ea; color: #8a6d3b; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid label.full { grid-column: 1 / -1; }
+  /* 举报信息分区：被举报（红）/ 举报人（绿），淡底 + 左侧粗线做区分 */
+  .sec { margin-top: 12px; padding: 10px 12px; border-radius: 8px;
+         border: 1px solid #eee; border-left: 3px solid #ccc; background: #fafafa; }
+  .sec.bad { background: #fff7f7; border-color: #f3d6d6; border-left-color: #c00; }
+  .sec.good { background: #f5fbf6; border-color: #d4ead9; border-left-color: #2e7d32; }
+  #reportCard > .sec:first-of-type { margin-top: 0; }
+  .sec-title { font-size: 13px; font-weight: 700; margin-bottom: 6px; }
+  .sec-title.bad { color: #c00; }
+  .sec-title.good { color: #2e7d32; }
+  /* 姓名/身份证/车牌压一行，字段短一些 */
+  .grid.grid3 { grid-template-columns: 0.7fr 1.15fr 1.05fr; gap: 8px; }
+  .grid.grid3 input { padding: 6px 7px; }
+  .grid label { display: flex; flex-direction: column; gap: 4px; color: #555; min-width: 0; }
+  .muted { color: #888; font-size: 12px; margin-top: 4px; }
+  .warn { color: #c00; font-size: 12px; }
+  .local-tip { color: #a16207; font-size: 12px; font-weight: normal; margin-left: 8px; }
+  .appTip { color: #c00; background: #fff4f4; border: 1px solid #f0b4b4;
+            padding: 8px 12px; border-radius: 6px; margin-bottom: 10px; }
+  .pin { position: absolute; left: 50%; bottom: -17px; transform: translateX(-50%);
+         font-size: 11px; line-height: 1; pointer-events: none; }
+  .handle .pin { color: #1b7f3a; }
+  .marker.vio .pin { color: #d32f2f; }
+  .marker.plate .pin { color: #f9a825; }
+  #toasts { position: fixed; top: 16px; right: 16px; z-index: 3000;
+            display: flex; flex-direction: column;
+            width: min(420px, 90vw); pointer-events: none; }
+  .toast { background: #333; color: #fff; border-radius: 8px; padding: 10px 14px;
+           box-shadow: 0 4px 16px #0004; white-space: pre-wrap; word-break: break-all;
+           font-size: 13px; line-height: 1.5; max-height: 40vh; overflow: auto;
+           margin-bottom: 8px;  /* 用 margin 不用 gap：被顶掉时要能连间距一起收起来 */
+           transform: translateX(110%); opacity: 0; pointer-events: auto; cursor: pointer;
+           will-change: transform, opacity;
+           transition: transform .22s ease, opacity .22s ease, height .22s ease,
+                       padding .22s ease, margin .22s ease; }
+  .toast.show { transform: translateX(0); opacity: 1; }
+  .toast.hide { opacity: 0; transform: translateX(30%); }
+  .toast.out  { opacity: 0; transform: translateY(-14px); }  /* 被顶掉：往上淡出 */
+  .toast.gone { padding-top: 0; padding-bottom: 0; margin-bottom: 0; overflow: hidden; }
+  #clipWrap { display: none; position: relative; margin-top: 12px; width: 50%; }
+  #clip { display: block; width: 100%; max-height: none; border-radius: 6px; }
+  #clipCtrl { display: none; }
+  .clip-bar { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  .clip-x { color: #c00; font-size: 20px; font-weight: 700; cursor: pointer;
+            line-height: 1; padding: 0 6px; }
+
+  /* 选择文件 + 文件名 */
+  .file-row { display: flex; align-items: center; gap: 10px; }
+  .choose-btn { padding: 7px 16px; border: 1px solid #c9a86a; border-radius: 6px;
+                color: #8a6d3b; background: #fff; cursor: pointer; white-space: nowrap; }
+  .choose-btn:hover { background: #faf5ea; }
+  .file-tiles { flex: 1; min-width: 0; display: flex; gap: 6px; overflow-x: auto; }
+  .file-tile { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+               padding: 5px 8px; border: 1px solid #ddd; border-radius: 6px;
+               background: #fafafa; font-size: 12px; cursor: grab; }
+  .file-tile.dragging { opacity: .4; }
+  .file-tile .idx { color: #999; }
+  .file-tile .name { max-width: 300px; overflow: hidden; text-overflow: ellipsis;
+                     white-space: nowrap; }
+  .file-tile .x { color: #c00; font-size: 15px; line-height: 1; cursor: pointer; }
+
+  /* 原生控制条只在悬停/聚焦时出现，别挡住画面底部 */
+  #video::-webkit-media-controls-panel { opacity: 0; transition: opacity .15s; }
+  #video:hover::-webkit-media-controls-panel,
+  #video:focus::-webkit-media-controls-panel { opacity: 1; }
+
+  /* 时间轴 */
+  #timeline { margin: 40px 0 26px; }
+  #track { position: relative; height: 24px; background: #eee; border-radius: 6px; cursor: pointer; }
+  #selected { position: absolute; top: 0; bottom: 0; background: #f3e3c3; border-radius: 6px; }
+  #playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #555; opacity: .55; pointer-events: none; }
+  .handle { position: absolute; top: -6px; width: 14px; height: 36px; margin-left: -7px;
+            cursor: ew-resize; touch-action: none; }
+  .handle::before { content: ''; position: absolute; left: 6px; top: 0; width: 2px;
+                    height: 100%; background: #1b7f3a; }
+  .handle .time { position: absolute; top: -20px; left: 50%; transform: translateX(-50%);
+                  font-size: 12px; color: #1b7f3a; white-space: nowrap; }
+  /* 违章时刻(红) / 车牌时刻(黄) 竖线 */
+  .marker { position: absolute; top: -10px; bottom: -8px; width: 2px; margin-left: -1px;
+            cursor: ew-resize; touch-action: none; }
+  .marker::after { content: ''; position: absolute; left: -6px; right: -6px; top: 0; bottom: 0; }
+  .marker.vio { background: #d32f2f; }
+  .marker.plate { background: #f9a825; }
+  /* 文字放在视频与时间轴之间，红上黄下两行错开，靠得再近也不重叠 */
+  .marker .time { position: absolute; left: 50%; transform: translateX(-50%);
+                  font-size: 11px; white-space: nowrap; }
+  .marker.vio .time { top: -32px; color: #d32f2f; }
+  .marker.plate .time { top: -17px; color: #b26a00; }
+
+  /* 号牌 */
+  .plate { display: flex; gap: 6px; }
+  .plate .sfjc-btn { width: 64px; padding: 7px 0; text-align: center; }
+  .plate input { flex: 1; min-width: 0; }
+  #colorBtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+  .color-btn { min-width: 48px; opacity: .55; border: 1px solid #000000cc;
+               border-radius: 4px; padding: 5px 8px; }
+  .color-btn.selected { opacity: 1; outline: 2px solid #c9a86a; }
+  .color-btn.blue { background: #3662ec; color: #fff; border-color: #3662ec; }
+  .color-btn.yellow { background: #fad623; color: #333; }
+  .color-btn.green { background: linear-gradient(180deg, #bff8fc, #21f144); color: #333; }
+  .color-btn.yellowgreen { background: linear-gradient(90deg, #fad623 50%, #21f144 50%); color: #333; }
+  .color-btn.redblack { background: #fff; color: #c00; }
+  .color-btn.other { background: #fff; color: #666; }
+
+  /* 弹窗 */
+  .modal { position: fixed; inset: 0; background: #0006; display: none; align-items: center;
+           justify-content: center; z-index: 2000; }
+  .modal-box { background: #fff; border-radius: 10px; padding: 20px; width: min(520px, 92vw);
+               max-height: 86vh; overflow: auto; box-shadow: 0 8px 30px #0004; }
+  .modal-box h3 { margin: 0 0 12px; color: #8a6d3b; }
+  .sfjc-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+  .sfjc-item { padding: 8px 0; border: 1px solid #ccc; border-radius: 4px; background: #fff; color: #333; }
+  .sfjc-item.active { background: #c9a86a; color: #fff; border-color: #c9a86a; }
+
+  /* 违法行为弹窗 */
+  .wfxw-btn { width: 100%; min-width: 0; text-align: left; white-space: nowrap; overflow: hidden;
+              text-overflow: ellipsis; }
+  .wfxw-list { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow: auto; }
+  .wfxw-item { text-align: left; padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px;
+               background: #fff; color: #333; }
+  .wfxw-item.active { border-color: #c9a86a; background: #faf5ea; color: #8a6d3b; }
+
+  /* 确认弹窗车牌 */
+  .plate-preview { display: inline-block; padding: 10px 18px; border-radius: 6px; font-size: 24px;
+                   font-weight: 700; letter-spacing: 2px; border: 2px solid #000000cc; margin: 8px 0; }
+  .plate-preview.blue { background: #3662ec; color: #fff; border-color: #fff; }
+  .plate-preview.yellow { background: #fad623; color: #111; }
+  .plate-preview.green { background: linear-gradient(180deg, #bff8fc, #21f144); color: #111; }
+  .plate-preview.yellowgreen { background: linear-gradient(90deg, #fad623 50%, #21f144 50%); color: #111; }
+  .plate-preview.redblack { background: #fff; color: #c00; }
+  .plate-preview.other { background: #fff; color: #333; }
+  /* 历史表格里的小号车牌 */
+  .plate-mini { display: inline-block; padding: 1px 6px; border-radius: 3px;
+                font-size: 12px; font-weight: 700; letter-spacing: 1px;
+                border: 1px solid #00000055; white-space: nowrap; }
+  .plate-mini.blue { background: #3662ec; color: #fff; }
+  .plate-mini.yellow { background: #fad623; color: #111; }
+  .plate-mini.green { background: linear-gradient(180deg, #bff8fc, #21f144); color: #111; }
+  .plate-mini.yellowgreen { background: linear-gradient(90deg, #fad623 50%, #21f144 50%); color: #111; }
+  .plate-mini.redblack { background: #fff; color: #c00; }
+  .plate-mini.other { background: #fff; color: #333; }
+  .summary { margin: 10px 0; }
+  .summary div { padding: 4px 0; border-bottom: 1px dashed #eee; }
+  .summary b { color: #8a6d3b; font-weight: 600; }
+  .confirm-head { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  .confirm-meta { flex: 1; min-width: 200px; }
+  .confirm-meta div { padding: 2px 0; word-break: break-all; }
+  .confirm-meta b { color: #8a6d3b; font-weight: 600; }
+  #submit { width: auto; padding: 10px 28px; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px; }
+  .tab { border: 1px solid #c9a86a; background: #fff; color: #8a6d3b; padding: 5px 14px;
+         border-radius: 6px; margin-right: 6px; }
+  .tab.active { background: #c9a86a; color: #fff; }
+  .cfg label { display: block; margin-top: 10px; color: #555; }
+  .cfg input { width: 100%; margin-top: 4px; }
+  .cfg hr { border: 0; border-top: 1px solid #eee; margin: 14px 0 4px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #bbb;
+         display: inline-block; flex: 0 0 auto; }
+  .dot.ok { background: #2e7d32; }
+  .dot.bad { background: #c00; }
+  .warn-dot { width: 8px; height: 8px; border-radius: 50%; background: #c00;
+              display: inline-block; margin-left: 6px; vertical-align: middle; }
+  .tabIcon { width: 1em; height: 1em; vertical-align: -0.12em; }
+  .toolInput { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+  .toolInput input { flex: 1; min-width: 0; width: auto; margin-top: 0; }
+  .toolInput .installBtn { flex: 0 0 auto; }
+  .toolRow { display: flex; align-items: center; gap: 6px; margin-top: 6px;
+             font-size: 12px; color: #666; }
+  .hist-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .hist-table th, .hist-table td { border-bottom: 1px solid #eee; padding: 5px 6px;
+                                   text-align: left; vertical-align: top; }
+</style>
+</head>
+<body>
+<main>
+<div class="topbar">
+  <div>
+    <button type="button" class="tab" id="tabWeb">网页端举报</button>
+    <button type="button" class="tab" id="tabApp">随申办APP端举报</button>
+  </div>
+  <div>
+    <button type="button" class="tab" id="tabHist">举报历史</button>
+    <button type="button" class="tab" id="tabArch">本地存档</button>
+    <button type="button" class="tab" id="tabCfg"><svg class="tabIcon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg> 设置<span id="cfgWarn" class="warn-dot" title="ffmpeg 未找到" style="display:none"></span></button>
+  </div>
+</div>
+
+<div id="reportView">
+
+<div id="draftTip" class="appTip" role="alert" style="display:none">
+  <span id="draftInfo"></span>
+  <button type="button" id="draftRestore">恢复</button>
+  <button type="button" id="draftDiscard">丢弃</button>
+</div>
+
+
+<section class="card" id="webLogin" style="display:none">
+  <h2>网页端登录</h2>
+  <div class="row loginInputs">
+    <input type="text" id="wPhone" placeholder="手机号" maxlength="11" style="flex:0 0 130px">
+    <button type="button" id="wSend">发送验证码</button>
+  </div>
+  <div class="row loginInputs">
+    <input type="text" id="wCode" placeholder="短信验证码" maxlength="6" style="flex:0 0 110px">
+    <button type="button" id="wLogin">登录</button>
+  </div>
+  <div class="row">
+    <span id="wState" class="muted">未登录</span>
+    <button type="button" id="wLogout" style="display:none">退出登录</button>
+  </div>
+</section>
+
+<section class="card appOnly" id="tgtCard">
+  <div class="row" style="margin-top:0;align-items:baseline">
+    <h2 style="margin:0;white-space:nowrap">随申办登录凭证</h2>
+    <span class="warn" style="font-size:12px">⚠ 需先用 adb 连接手机，手机需已 root 且随申办 App 已登录（用于读取登录凭证 TGT）。</span>
+  </div>
+  <div class="row">
+    <input id="cfgTgt" placeholder="粘贴 CASTGC / TGT-..." style="flex:1">
+    <button type="button" id="tgtSave">保存</button>
+  </div>
+  <div class="row">
+    <input id="cfgSerial" placeholder="adb 设备序列号（可选）" style="flex:0 0 220px">
+    <button type="button" id="cfgPullTgt">从设备读取</button>
+    <button type="button" id="devRefresh">查看设备</button>
+    <span class="muted">需 adb 连接已 root 且随申办已登录的手机</span>
+  </div>
+  <div id="devInfo" class="muted" style="margin-top:4px"></div>
+  <div class="muted" style="margin-top:6px">随申办网页版已不支持登录，CASTGC 只能从已登录的 App/模拟器里取；
+    TGT 只保存在本机（config.json），刷新或重启后自动带出。</div>
+</section>
+
+<section class="card">
+  <h2>1. 视频（可多选，拖动调整顺序，改动后自动拼接）</h2>
+  <div class="file-row">
+    <label for="file" class="choose-btn">选择视频</label>
+    <input type="file" id="file" accept="video/*" multiple hidden>
+    <div id="fileTiles" class="file-tiles"></div>
+  </div>
+  <div id="mainRow">
+    <div id="leftCol">
+      <video id="video" controls playsinline></video>
+
+      <div id="timeline">
+        <div id="track">
+          <div id="selected"></div>
+          <div id="playhead"></div>
+          <div id="hStart" class="handle"><span class="time">片段头</span><span class="pin">●</span></div>
+          <div id="hEnd" class="handle"><span class="time">片段尾</span><span class="pin">●</span></div>
+          <div id="mVio" class="marker vio" title="违章时刻"><span class="time">违章时刻</span><span class="pin">▲</span></div>
+          <div id="mPlate" class="marker plate" title="车牌较清晰时刻"><span class="time">车牌较清晰时刻</span><span class="pin">◆</span></div>
+        </div>
+      </div>
+      <div class="row">
+        <span id="rangeLabel" class="muted">00:00 - 00:00 / 00:00</span>
+        <span class="muted">片段需 5–20 秒，文件 ≤70MB</span>
+        <span id="rangeWarn" class="warn"></span>
+        <button id="preview">预览片段</button>
+        <button id="clipBtn">生成片段</button>
+        <button id="useWhole" style="display:none">直接使用整个视频</button>
+      </div>
+      <div id="clipWrap">
+        <video id="clip" playsinline></video>
+        <div id="clipCtrl" class="row">
+          <button id="clipPlay" type="button">▶</button>
+          <input id="clipSeek" type="range" min="0" step="0.05" value="0" style="flex:1">
+          <span id="clipTime" class="muted">00:00</span>
+        </div>
+      </div>
+      <div id="clipBar" class="clip-bar" style="display:none">
+        <span id="clipInfo" class="muted"></span>
+        <span id="clipDel" class="clip-x" title="删除片段">×</span>
+      </div>
+    </div>
+
+    <aside id="probe">
+      <div class="probe-title">黄线处的画面 <span id="probeTime" class="muted"></span>
+        <span class="muted">默认选最大的车，可点其他框切换</span></div>
+      <div id="probeWrap">
+        <img id="probeFrame" alt="">
+        <canvas id="probeBoxes"></canvas>
+      </div>
+      <div id="probePlateBox"><img id="probePlate" alt="识别到的车牌"><img id="probePlate2" alt=""><span id="probePlateHint" style="display:none">未识别到车牌</span></div>
+      <div id="probePlates" class="plate-chips"></div>
+    </aside>
+  </div>
+</section>
+
+<div id="formRow">
+<section class="card" id="addrCard">
+  <h2>2. 违法地址</h2>
+  <div id="mapWrap">
+    <div id="map"></div>
+    <!-- 搜索只是帮忙把地图挪过去，真正提交的是下面的「提交地址」，所以浮在地图上不单占一行 -->
+    <div id="mapSearch">
+      <input id="q" placeholder="搜索地点，快速定位地图">
+      <button id="searchBtn">搜索</button>
+    </div>
+  </div>
+  <div class="row">
+    <label for="address" class="addrLabel">提交地址</label>
+    <input id="address" readonly placeholder="点击地图或搜索后自动填入" style="flex:1">
+    <button type="button" id="useGps" style="display:none"></button>
+    <button id="histBtn">历史记录</button>
+  </div>
+  <div id="candidates" class="candidates"></div>
+  <div id="coords" class="muted">在地图上点选违法地点</div>
+</section>
+
+<section class="card" id="reportCard">
+  <h2>3. 举报信息</h2>
+  <div class="sec bad">
+    <div class="sec-title bad">被举报人信息</div>
+    <div class="grid">
+      <label>号牌号码
+        <div class="plate">
+          <button type="button" id="sfjcBtn" class="sfjc-btn">沪 ▾</button>
+          <input id="plateNum" value="" maxlength="15" placeholder="A12345">
+        </div>
+      </label>
+      <label>违法时间 <input id="time" type="datetime-local"></label>
+      <label class="full">号牌颜色
+        <div id="colorBtns">
+          <button type="button" class="color-btn blue selected" data-color="蓝色">蓝色</button>
+          <button type="button" class="color-btn green" data-color="绿色">绿色</button>
+          <button type="button" class="color-btn yellow" data-color="黄色">黄色</button>
+          <button type="button" class="color-btn yellowgreen" data-color="黄绿">黄绿</button>
+          <button type="button" class="color-btn redblack" data-color="红黑">红黑</button>
+          <button type="button" class="color-btn other" data-color="其他">其他</button>
+        </div>
+      </label>
+      <label class="full"><span>违法行为<span class="local-tip" style="display:none"></span></span>
+        <button type="button" id="wfxwBtn" class="wfxw-btn">请选择违法行为</button>
+      </label>
+    </div>
+  </div>
+  <div class="sec good webOnly" id="webExtra" style="display:none">
+    <div class="sec-title good">举报人信息（本人）</div>
+    <div class="grid grid3">
+      <label>姓名 <input id="wName" maxlength="24"></label>
+      <label>身份证号 <input id="wIdno" maxlength="18" placeholder="18 位身份证号"></label>
+      <label>举证车牌
+        <div class="plate">
+          <button type="button" id="wPlateBtn" class="sfjc-btn">沪 ▾</button>
+          <input id="wPlateNum" maxlength="8" placeholder="拍视频的车牌">
+        </div>
+      </label>
+    </div>
+  </div>
+  <div class="sec">
+    <label style="display:block">备注说明
+      <textarea id="notes" maxlength="200" placeholder="最多200字"></textarea>
+    </label>
+  </div>
+  <div class="row appOnly">
+    <span id="tgtState" class="muted">TGT：未设置（点右上角「设置」获取）</span>
+  </div>
+  <button id="submit" class="primary">立即举报</button>
+</section>
+</div>
+
+</div>
+
+<section class="card cfg" id="cfgPanel" style="display:none;max-width:640px">
+  <h2>设置</h2>
+  <label for="cfgFfmpeg">ffmpeg 路径</label>
+  <div class="toolInput">
+    <input id="cfgFfmpeg" placeholder="ffmpeg 或 /usr/local/bin/ffmpeg">
+    <button type="button" class="installBtn" data-tool="ffmpeg">安装</button>
+  </div>
+  <div class="toolRow">
+    <span id="ffmpegDot" class="dot"></span>
+    <span id="cfgFfmpegInfo">检测中…</span>
+  </div>
+  <label for="cfgAdb">adb 路径</label>
+  <div class="toolInput">
+    <input id="cfgAdb" placeholder="adb 或完整路径">
+    <button type="button" class="installBtn" data-tool="adb">安装</button>
+  </div>
+  <div class="toolRow">
+    <span id="adbDot" class="dot"></span>
+    <span id="cfgAdbInfo">检测中…</span>
+  </div>
+  <label for="cfgExiftool">exiftool 路径</label>
+  <div class="toolInput">
+    <input id="cfgExiftool" placeholder="exiftool 或完整路径（可选）">
+    <button type="button" class="installBtn" data-tool="exiftool">安装</button>
+  </div>
+  <div class="toolRow">
+    <span id="exiftoolDot" class="dot"></span>
+    <span id="cfgExiftoolInfo">检测中…</span>
+  </div>
+  <div class="muted">安装会调用 brew / winget，失败就手动配置；留空用 PATH 里的同名命令。</div>
+  <label>百度地图 AK
+    <input id="cfgAk" placeholder="留空用内置 key">
+  </label>
+  <div class="muted">地址搜索和反查用，内置 key 是随申办地址控件的，量大可能被限流。</div>
+  <label>高德 Web服务 key
+    <input id="cfgAmap" placeholder="可选：地址里的 POI 和方位改用高德查（和官方一致），不填用内置百度">
+  </label>
+  <div class="muted">在高德控制台给应用添加「Web服务」类型的 key；JS API 类型的 key 在这里用不了。</div>
+  <label>车牌识别模型目录
+    <input id="cfgLpr" placeholder="留空用仓库 models/hyperlpr3">
+  </label>
+  <div class="muted" id="cfgLprInfo">目录下需有 20230229/onnx/ 四个模型文件。</div>
+  <div class="muted" style="margin-top:12px">修改会自动保存。</div>
+</section>
+
+<div id="histPanel" style="display:none">
+<section class="card">
+  <h2>网页平台记录 <span id="whistTotal" class="muted"></span></h2>
+  <div class="muted">需要先在「网页端举报」里登录；APP 通道提交的举报也能查到。</div>
+  <div class="row">
+    <input type="date" id="whistStart" style="flex:0 0 150px">
+    <span class="muted">至</span>
+    <input type="date" id="whistEnd" style="flex:0 0 150px">
+    <button type="button" id="whistSearch">查询</button>
+    <span id="whistRange" class="muted"></span>
+  </div>
+  <div id="whistBody" style="max-height:60vh;overflow:auto"></div>
+  <div class="row" style="justify-content:space-between">
+    <span id="whistPage" class="muted"></span>
+    <span>
+      <button type="button" id="whistPrev">上一页</button>
+      <button type="button" id="whistNext">下一页</button>
+    </span>
+  </div>
+</section>
+<section class="card">
+  <h2>APP 记录 <span id="ahistTotal" class="muted"></span></h2>
+  <div class="muted">App 接口一次返回 20 条，点「下一页」加载；切回看过的页不会重新请求。需要先在设置里填 TGT。</div>
+  <div class="row" id="ahistTabs">
+    <button type="button" class="tab ahist-tab active" data-tab="已采纳">已采纳</button>
+    <button type="button" class="tab ahist-tab" data-tab="未采纳">未采纳</button>
+    <button type="button" class="tab ahist-tab" data-tab="审核中">审核中</button>
+  </div>
+  <div id="ahistBody" style="max-height:60vh;overflow:auto"></div>
+  <div class="row" style="justify-content:space-between">
+    <span id="ahistPage" class="muted"></span>
+    <span>
+      <button type="button" id="ahistPrev">上一页</button>
+      <button type="button" id="ahistNext">下一页</button>
+    </span>
+  </div>
+</section>
+</div>
+
+<div id="archPanel" style="display:none">
+<section class="card">
+  <h2>本地存档 <span id="archTotal" class="muted"></span></h2>
+  <div class="muted">每次提交成功后，片段视频和举报信息会存到项目的 reports/ 目录，不会自动清理；
+    「状态」取自举报历史里查过的官方记录。</div>
+  <div id="archBody" style="max-height:70vh;overflow:auto"></div>
+  <div class="row" style="justify-content:flex-end">
+    <button type="button" id="archDelVideos">删除全部视频（保留记录）</button>
+    <button type="button" id="archDelAll">全部删除</button>
+  </div>
+</section>
+</div>
+
+</main>
+<div id="toasts"></div>
+
+<!-- 省份简称矩阵 -->
+<div id="sfjcModal" class="modal">
+  <div class="modal-box">
+    <h3>选择号牌省份</h3>
+    <div id="sfjcGrid" class="sfjc-grid"></div>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" id="sfjcClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 违法行为 -->
+<div id="wfxwModal" class="modal">
+  <div class="modal-box">
+    <h3>选择违法行为<span class="local-tip" style="display:none"></span></h3>
+    <div id="wfxwList" class="wfxw-list"></div>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" id="wfxwClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 历史地址 -->
+<div id="histModal" class="modal">
+  <div class="modal-box">
+    <h3>历史地址</h3>
+    <div id="histList" class="wfxw-list"></div>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" id="histClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- 提交确认 -->
+<div id="confirmModal" class="modal">
+  <div class="modal-box">
+    <h3>确认举报信息</h3>
+    <div class="confirm-head">
+      <div id="platePreview" class="plate-preview"></div>
+      <div class="confirm-meta">
+        <div><b>违法时间：</b><span id="cTime"></span></div>
+        <div><b>违法地点：</b><span id="cAddr"></span></div>
+      </div>
+    </div>
+    <div id="summary" class="summary"></div>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" id="cancelSubmit">取消</button>
+      <button type="button" id="confirmSubmit" class="primary">确认提交</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/leaflet.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const F = (url, opts = {}) => fetch(url, {
+  ...opts, headers: { 'X-Requested-With': 'fetch', ...(opts.headers || {}) } });
+const TOAST_MS = 5000;
+const TOAST_MAX = 5;
+function dismissToast(el) {
+  if (el.dataset.leaving) return;
+  el.dataset.leaving = '1';
+  el.classList.remove('show');
+  el.classList.add('hide');
+  setTimeout(() => el.remove(), 260);
+}
+function pullUpToast(el) {  // 超出上限被顶掉：往上淡出，再收起高度，下面的自然上移
+  if (el.dataset.leaving) return;
+  el.dataset.leaving = '1';
+  el.style.height = el.offsetHeight + 'px';
+  el.classList.remove('show');
+  el.classList.add('out');
+  setTimeout(() => { el.classList.add('gone'); el.style.height = '0'; }, 220);
+  setTimeout(() => el.remove(), 480);
+}
+function setStatus(t) {
+  const box = $('toasts');
+  if (!t) { box.textContent = ''; return; }  // 空字符串 = 清空
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = t;
+  el.onclick = () => dismissToast(el);
+  box.appendChild(el);
+  void el.offsetWidth;  // 强制一次布局，让 .show 前已有初始位置，transition 必定从这一帧开始
+  el.classList.add('show');
+  const live = [...box.children].filter(c => !c.dataset.leaving);
+  live.slice(0, Math.max(0, live.length - TOAST_MAX)).forEach(pullUpToast);
+  setTimeout(() => dismissToast(el), TOAST_MS);
+}
+const fmt = s => {
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h ? `${h}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`
+           : `${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
+};
+// 竖线标记用毫秒级时间（30fps 下每帧约 33ms）
+const fmtMs = s => {
+  s = Math.max(0, s);
+  const m = Math.floor(s / 60), sec = s - m * 60;
+  return `${String(m).padStart(2, '0')}:${sec.toFixed(3).padStart(6, '0')}`;
+};
+
+let SFJC_LIST = ['沪','苏','浙','皖','鲁','粤','赣','京','藏','川','鄂','甘','桂','贵','黑','吉',
+                   '冀','津','晋','辽','蒙','闽','宁','青','琼','陕','湘','新','渝','豫','云','使',
+                   'C','L','S','J','N','G','H','K','V','B','WJ','Z','E','X'];
+
+let WFXW_LIST = [
+  '变道、转弯、掉头、靠边或起步时未开启转向灯',
+  '加塞（前方车辆排队时借道超车或占道穿插排队车辆）',
+  '在实线处违法变道或掉头',
+  '在漆画黄实线（禁止停车标线）的道路上停车',
+  '一次连续变换两条及以上车道',
+  '转弯车辆不礼让直行车辆',
+  '不按导向车道的指示行驶',
+  '机动车占用非机动车道行驶（不在机动车道内行驶）',
+  '机动车（含摩托车）闯禁令',
+  '未按规定交替通行',
+  '占用应急车道或硬路肩行驶',
+  '逆向行驶',
+  '闯红灯',
+  '遇前方道路拥堵时在人行横道、网格线区域内停车等候',
+  '遇行人正在通过人行横道时未让行',
+  '路口滞留（路口遇交通阻塞时未按规定停车等候）',
+  '骑压车道导流线（斑马线）',
+  '违规占用公交车道',
+  '向车外抛洒物品',
+  '大型车辆污损、遮挡号牌',
+  '货车违规占用客车专用道',
+  '驾车时浏览电子设备',
+  '在人行横道线区域内掉头',
+  '在禁止掉头或者禁止左转弯标志、标线的地点掉头',
+  '驾车时拨打接听手持电话',
+  '货运车载货超长、超宽',
+  '机动车噪声污染',
+  '驾驶摩托车时未佩戴安全头盔',
+  '载物行驶时载运物遗撒、飘散',
+  '不避让正在执行任务特种车辆',
+  '在高速公路或快速路倒车',
+];
+
+let selectedFiles = [], fileId = null, clipId = null, bd = null, videoGps = null;
+let duration = 0, selStart = 0, selEnd = 0, vioT = 0, plateT = 0;
+let wallBase = null;  // 视频 0 秒对应的墙钟（ms），由水印 OCR 校准
+let probeTimer = null, probeSeq = 0;
+let selectedColor = '蓝色';
+let selectedSfjc = '沪';
+let selectedJzProv = '沪';
+let selectedWfxw = '';
+let channel = localStorage.getItem('shjj_channel') || 'web';
+let view = 'report';  // 'report' | 'history' | 'settings'
+let webLoggedIn = false;
+let candidates = [];
+let selRoad = null;  // 选中的交警道路候选，提交时用它的 roadlist
+try { selRoad = JSON.parse(localStorage.getItem('shjj_road') || 'null'); } catch (e) {}
+let webRoad = localStorage.getItem('shjj_wroad') || '';  // 网页通道从候选里点选的道路；地址栏改过就对不上，提交会拦
+let uploadSeq = 0, uploadTimer = null;
+let restoredNames = [];     // 恢复草稿后没有 File 对象，只留文件名
+let submittedClip = null;   // 已提交的片段不再存草稿，免得刷新后重复提交
+const submittedPairs = new Set();  // 「片段|违法行为」提交成功过的组合
+
+try {
+  const s = JSON.parse(localStorage.getItem('shjj_sfjc') || 'null');
+  if (Array.isArray(s) && s.length) SFJC_LIST = s;
+  const w = JSON.parse(localStorage.getItem('shjj_wfxw') || 'null');
+  if (Array.isArray(w) && w.length) WFXW_LIST = w;
+  const last = localStorage.getItem('shjj_last_wfxw') || '';
+  if (last && WFXW_LIST.includes(last)) selectedWfxw = last;
+  const sel = localStorage.getItem('shjj_sfjc_sel') || '';
+  if (sel && SFJC_LIST.includes(sel)) selectedSfjc = sel;
+  const color = localStorage.getItem('shjj_color') || '';
+  if (color) selectedColor = color;
+  const addr = localStorage.getItem('shjj_address') || '';
+  if (addr) $('address').value = addr;
+  const bdRaw = localStorage.getItem('shjj_bd') || '';
+  if (bdRaw) bd = JSON.parse(bdRaw);
+  if (bd) $('coords').textContent = `GCJ02: ${bd.lng.toFixed(6)}, ${bd.lat.toFixed(6)}`;
+} catch (e) {}
+
+localStorage.removeItem('shjj_tgt');  // 旧版本残留在浏览器里的票据
+let tgtValue = '';                    // 只存内存，不落盘
+$('plateNum').value = localStorage.getItem('shjj_plate') || '';
+$('notes').value = localStorage.getItem('shjj_notes') || '';
+$('wName').value = localStorage.getItem('shjj_wname') || '';
+$('wIdno').value = localStorage.getItem('shjj_widno') || '';
+$('wPlateNum').value = localStorage.getItem('shjj_jz_num') || '';
+$('wPhone').value = localStorage.getItem('shjj_wphone') || '';
+selectedJzProv = localStorage.getItem('shjj_jz_prov') || '沪';
+$('wPlateBtn').textContent = selectedJzProv + ' ▾';
+for (const [id, key] of [['wName', 'shjj_wname'], ['wIdno', 'shjj_widno'],
+                          ['wPlateNum', 'shjj_jz_num'], ['wPhone', 'shjj_wphone']])
+  $(id).addEventListener('input', () => localStorage.setItem(key, $(id).value.trim()));
+$('sfjcBtn').textContent = selectedSfjc + ' ▾';
+document.querySelectorAll('.color-btn').forEach(b =>
+  b.classList.toggle('selected', b.dataset.color === selectedColor));
+
+$('plateNum').addEventListener('input', () => localStorage.setItem('shjj_plate', $('plateNum').value.trim()));
+$('notes').addEventListener('input', () => localStorage.setItem('shjj_notes', $('notes').value));
+let roadTimer;
+$('address').addEventListener('input', () => {
+  localStorage.setItem('shjj_address', $('address').value.trim());
+  clearTimeout(roadTimer);
+  roadTimer = setTimeout(() => webRoads($('address').value), 400);
+});
+
+/* ---- 视频小格子：删除 / 拖动排序 / 自动拼接 ---- */
+$('file').onchange = () => {
+  for (const f of $('file').files) selectedFiles.push(f);
+  $('file').value = '';
+  if (selectedFiles.length) setAutoTime(fileStart(selectedFiles[0]));
+  renderFileTiles();
+  scheduleUpload();
+};
+
+function renderFileTiles() {
+  const box = $('fileTiles');
+  box.innerHTML = '';
+  selectedFiles.forEach((f, i) => {
+    const t = document.createElement('div');
+    t.className = 'file-tile';
+    t.draggable = true;
+    t.dataset.index = i;
+    t.innerHTML = `<span class="idx">${i + 1}</span><span class="name"></span>
+                   <span class="x" title="删除">×</span>`;
+    t.querySelector('.name').textContent = f.name;
+    t.querySelector('.x').onclick = e => {
+      e.stopPropagation();
+      selectedFiles.splice(i, 1);
+      renderFileTiles();
+      scheduleUpload();
+    };
+    t.ondragstart = e => { e.dataTransfer.setData('text/plain', String(i)); t.classList.add('dragging'); };
+    t.ondragend = () => t.classList.remove('dragging');
+    t.ondragover = e => e.preventDefault();
+    t.ondrop = e => {
+      e.preventDefault();
+      const from = +e.dataTransfer.getData('text/plain');
+      if (from === i) return;
+      const [m] = selectedFiles.splice(from, 1);
+      selectedFiles.splice(i, 0, m);
+      renderFileTiles();
+      scheduleUpload();
+    };
+    box.appendChild(t);
+  });
+}
+
+function scheduleUpload() {
+  if (uploadTimer) clearTimeout(uploadTimer);
+  if (!selectedFiles.length) {
+    if (fileId) F('/api/upload/' + fileId, { method: 'DELETE' });
+    if (clipId) F('/api/clip/' + clipId, { method: 'DELETE' });
+    fileId = null; clipId = null;
+    localStorage.removeItem('shjj_draft');  // 服务端文件已删，草稿没法恢复了
+    duration = 0; selStart = selEnd = vioT = plateT = 0;
+    $('useWhole').style.display = 'none';
+    videoGps = null;
+    $('useGps').style.display = 'none';
+    renderTimeline();
+    hideClip();
+    clearProbe();
+    $('video').removeAttribute('src');
+    $('video').load();
+    setStatus('');
+    return;
+  }
+  uploadTimer = setTimeout(doUpload, 300);
+}
+
+async function doUpload() {
+  const seq = ++uploadSeq;
+  const oldFileId = fileId, oldClipId = clipId;
+  $('useWhole').style.display = 'none';
+  videoGps = null;
+  $('useGps').style.display = 'none';
+  setStatus('上传/拼接中…');
+  const fd = new FormData();
+  for (const f of selectedFiles) fd.append('file', f);
+  try {
+    const r = await F('/api/upload', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (seq !== uploadSeq) {  // 过期的结果，只删掉它产生的文件
+      if (j.ok) F('/api/upload/' + j.id, { method: 'DELETE' });
+      return;
+    }
+    if (!j.ok) { setStatus('上传失败：' + j.error); return; }
+    fileId = j.id; clipId = null;
+    if (oldFileId) F('/api/upload/' + oldFileId, { method: 'DELETE' });
+    if (oldClipId) F('/api/clip/' + oldClipId, { method: 'DELETE' });
+    hideClip();
+    clearProbe();
+    $('useWhole').style.display = j.direct_ok ? '' : 'none';
+    $('draftTip').style.display = 'none';  // 传了新视频，旧草稿就不提示了
+    restoredNames = [];
+    showGps(j.gps);
+    playVideo(j.url, () => {
+      selStart = duration * 0.1; selEnd = duration * 0.9;  // 不贴边，暗示可拖动
+      // 默认放在中央、左右错开，避免几条线叠在一起
+      vioT = duration * 0.45;
+      plateT = duration * 0.55;
+      setAutoTime(estWallClock());
+    });
+    setStatus('');
+  } catch (e) {
+    if (e.name !== 'AbortError') setStatus('上传异常：' + e);
+  }
+}
+
+function showGps(g) {
+  videoGps = g || null;
+  $('useGps').style.display = videoGps ? '' : 'none';
+  if (videoGps) $('useGps').textContent =
+    `📍 使用视频 GPS（${videoGps.lat.toFixed(5)}, ${videoGps.lng.toFixed(5)}）`;
+}
+
+// init 在拿到时长后设置时间轴标记
+function playVideo(url, init) {
+  const vid = $('video');
+  vid.dataset.proxied = '';
+  vid.onloadedmetadata = () => {
+    duration = vid.duration;
+    init();
+    renderTimeline();
+  };
+  // 先直接放原片；浏览器解不了才按需转 H.264 代理
+  vid.onerror = async () => {
+    if (vid.dataset.proxied) return setStatus('浏览器仍无法解码这个视频，请先转成 H.264');
+    vid.dataset.proxied = '1';
+    const fid = fileId;
+    setStatus('浏览器不支持这个编码，正在转码预览…');
+    try {
+      const pr = await F('/api/proxy/' + fid, { method: 'POST' });
+      const pj = await pr.json();
+      if (fid !== fileId) return;  // 转码期间已经换了文件
+      if (!pj.ok) return setStatus('转码失败：' + pj.error);
+      vid.src = pj.url;
+    } catch (e) { setStatus('转码失败：' + e); }
+  };
+  vid.src = url;
+}
+
+/* ---- 时间轴（拖动实时预览） ---- */
+const track = $('track'), selected = $('selected'), playhead = $('playhead');
+const hStart = $('hStart'), hEnd = $('hEnd');
+const mVio = $('mVio'), mPlate = $('mPlate');
+const pct = t => duration ? (t / duration * 100) : 0;
+let progSeekAt = 0, progTarget = null, draggingMarker = false;
+// own=true 表示是我们自己拖手柄/竖线触发的跳转，不要反过来移动黄线
+function seekVideo(t, own) {
+  if (own) { progSeekAt = performance.now(); progTarget = t; }
+  $('video').currentTime = t;
+}
+function renderTimeline() {
+  const ok = duration > 0;
+  for (const el of [hStart, hEnd, mVio, mPlate]) el.style.display = ok ? 'block' : 'none';
+  if (!ok) return;
+  hStart.style.left = pct(selStart) + '%';
+  hEnd.style.left = pct(selEnd) + '%';
+  selected.style.left = pct(selStart) + '%';
+  selected.style.width = Math.max(0, pct(selEnd) - pct(selStart)) + '%';
+  hStart.querySelector('.time').textContent = '片段头 ' + fmt(selStart);
+  hEnd.querySelector('.time').textContent = '片段尾 ' + fmt(selEnd);
+  mVio.style.left = pct(vioT) + '%';
+  mPlate.style.left = pct(plateT) + '%';
+  mVio.querySelector('.time').textContent = '违章时刻 ' + fmtMs(vioT);
+  mPlate.querySelector('.time').textContent = '车牌较清晰时刻 ' + fmtMs(plateT);
+  const dur = selEnd - selStart;
+  $('rangeLabel').textContent = `${fmt(selStart)} - ${fmt(selEnd)} / ${fmt(duration)}（${dur.toFixed(1)} 秒）`;
+  $('rangeLabel').style.color = (dur < 5 || dur > 20) ? '#c00' : '';
+  const out = [];
+  if (vioT < selStart - 0.05 || vioT > selEnd + 0.05) out.push('违章时刻不在片段内');
+  $('rangeWarn').textContent = out.join('；');
+}
+$('video').ontimeupdate = () => { playhead.style.left = pct($('video').currentTime) + '%'; };
+
+function bindDrag(handle, isStart) {
+  let pending = false;
+  handle.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    const move = ev => {
+      const rect = track.getBoundingClientRect();
+      let t = (ev.clientX - rect.left) / rect.width * duration;
+      t = Math.max(0, Math.min(duration, t));
+      if (isStart) selStart = Math.min(t, selEnd - 0.1);
+      else selEnd = Math.max(t, selStart + 0.1);
+      renderTimeline();
+      if (!pending) {
+        pending = true;
+        requestAnimationFrame(() => {
+          seekVideo(isStart ? selStart : selEnd, true);
+          pending = false;
+        });
+      }
+    };
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      seekVideo(isStart ? selStart : selEnd, true);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+  });
+}
+bindDrag(hStart, true);
+bindDrag(hEnd, false);
+
+/* 违章时刻 / 车牌时刻：竖线拖动 */
+function bindMarker(el, get, set, after, onUp) {
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    draggingMarker = true;
+    el.setPointerCapture(e.pointerId);
+    const move = ev => {
+      const rect = track.getBoundingClientRect();
+      const t = (ev.clientX - rect.left) / rect.width * duration;
+      set(Math.min(Math.max(t, 0), duration));
+      renderTimeline();
+      seekVideo(get(), true);  // 红线/黄线自身拖动触发的 seek，不要反过来挪黄线
+      setAutoTime(estWallClock());
+      if (after) after();
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      seekVideo(get(), true);  // 松手后再对准一次，拖动途中的 seek 会被浏览器合并/滞后
+      draggingMarker = false;
+      if (onUp) onUp();
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);  // 指针被系统打断时也要清掉拖动状态
+  });
+}
+bindMarker(mVio, () => vioT, v => { vioT = v; });
+bindMarker(mPlate, () => plateT, v => { plateT = v; }, invalidateProbe, probeNow);
+renderTimeline();  // 还没选视频时先把四条线藏起来
+
+/* 用户自己拖播放器 / 暂停时，黄线跟到当前帧，保证预览图和画面是同一时刻 */
+function syncMarkToPlayer() {
+  if (!duration || draggingMarker) return;           // 正拖着竖线，别跟着跑
+  const t = $('video').currentTime;
+  if (t <= 0 || t >= duration - 0.2) return;
+  if (progTarget != null && Math.abs(t - progTarget) < 0.2) return;  // 我们自己发的 seek
+  if (performance.now() - progSeekAt < 400) return;
+  if (Math.abs(t - plateT) < 0.3) return;
+  plateT = Math.min(Math.max(t, selStart), selEnd);
+  renderTimeline();
+  invalidateProbe();
+  clearTimeout(probeTimer);
+  probeTimer = setTimeout(probeNow, 300);  // 连续 seek 时合并成一次
+}
+$('video').addEventListener('seeked', syncMarkToPlayer);
+$('video').addEventListener('pause', syncMarkToPlayer);
+
+/* ---- 黄线处的画面预分析：松手立即跑 ---- */
+let probeData = null, probeSel = null;
+
+function clearProbe() {
+  probeSeq++;
+  wallBase = null;
+  clearTimeout(probeTimer);
+  resetProbeResult();
+}
+
+function resetProbeResult() {
+  probeData = null; probeSel = null; lastCands = [];
+  $('probeFrame').removeAttribute('src');
+  $('probeWrap').classList.remove('has-frame');
+  $('probePlates').textContent = '';
+  $('probeTime').textContent = '';
+  $('probePlateBox').style.display = 'none';
+  setPlateCrops([]);
+  drawProbeBoxes();
+}
+
+function invalidateProbe() {
+  if (!fileId) return;
+  probeSeq++;              // 黄线动过，之前还在路上的结果作废
+  clearTimeout(probeTimer);
+  resetProbeResult();      // 旧车牌/旧画面立刻清掉，别留在那儿误导
+}
+
+async function probeNow() {
+  if (!fileId) return;
+  const seq = ++probeSeq;
+  const t = plateT;
+  $('probeTime').textContent = fmt(t);
+  try {
+    const r = await F('/api/probe', { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ file_id: fileId, t }) });
+    const j = await r.json();
+    if (seq !== probeSeq) return;  // 黄线又动过，结果作废
+    if (!j.ok) { setStatus('画面分析失败：' + j.error); return; }
+    renderProbe(j, t);
+  } catch (e) {
+    if (seq === probeSeq) setStatus('画面分析异常：' + e);
+  }
+}
+
+function renderProbe(j, t) {
+  probeData = j; probeSel = null;
+  if (typeof t === 'number') {
+    $('probeTime').textContent = j.watermark
+      ? `${fmt(t)} · 画面水印 ${j.watermark.slice(-8)}` : fmt(t);
+    // 用这一帧的水印反推视频 0 秒的墙钟，违法时间就不再靠文件名/修改时间猜
+    if (j.watermark) {
+      const wm = Date.parse(j.watermark.replace(' ', 'T'));
+      if (wm) {
+        wallBase = wm - t * 1000;
+        setAutoTime(estWallClock());
+      }
+    }
+  }
+  // 分析完把播放器对到同一帧，保证左右两边看到的是同一时刻
+  if (typeof t === 'number' && $('video').paused &&
+      Math.abs($('video').currentTime - t) > 0.25) seekVideo(t, true);
+  const img = $('probeFrame');
+  img.onload = drawProbeBoxes;
+  img.src = j.frame || '';
+  $('probeWrap').classList.toggle('has-frame', !!j.frame);
+  if (!j.vehicles.length) {
+    setStatus('这一帧没检测到车辆，拖一下黄线换个位置');
+  } else {
+    selectProbe(j.vehicles[0]);  // 默认选面积最大的一辆，想换就点别的白框
+  }
+}
+
+function drawProbeBoxes() {
+  const c = $('probeBoxes'), img = $('probeFrame');
+  const w = img.clientWidth, h = img.clientHeight;
+  if (!w || !h) return;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  if (!probeData) return;
+  const sx = w / probeData.w, sy = h / probeData.h;
+  ctx.font = 'bold 12px sans-serif';
+  for (const v of probeData.vehicles) {
+    const [x1, y1, x2, y2] = v.box;
+    const on = v.id === probeSel;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#000';
+    ctx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = on ? '#f9a825' : '#fff';
+    ctx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+    const label = String(v.id), tw = ctx.measureText(label).width;
+    ctx.fillStyle = 'rgba(0,0,0,.6)';
+    ctx.fillRect(x1 * sx, y1 * sy - 16, tw + 8, 16);
+    ctx.fillStyle = on ? '#f9a825' : '#fff';
+    ctx.fillText(label, x1 * sx + 4, y1 * sy - 4);
+  }
+}
+
+$('probeBoxes').onclick = e => {
+  if (!probeData) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * probeData.w;
+  const y = (e.clientY - r.top) / r.height * probeData.h;
+  let hit = null;
+  for (const v of probeData.vehicles) {
+    const [x1, y1, x2, y2] = v.box;
+    if (x < x1 || x > x2 || y < y1 || y > y2) continue;
+    if (!hit || (x2 - x1) * (y2 - y1) <
+        (hit.box[2] - hit.box[0]) * (hit.box[3] - hit.box[1])) hit = v;
+  }
+  if (!hit) return setStatus('点在车框外面了，点白框里的车');
+  selectProbe(hit);
+};
+
+function selectProbe(v) {
+  probeSel = v.id;
+  drawProbeBoxes();
+  pickProbe(v);
+}
+
+async function pickProbe(v) {
+  setStatus('识别车牌中…');
+  try {
+    const r = await F('/api/plate_box', { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ file_id: fileId, box: v.box, t: v.at }) });
+    const j = await r.json();
+    if (!j.ok) { setStatus('车牌识别失败：' + j.error); return; }
+    if (!j.candidates.length) {
+      if (j.crop) setPlateCrops([j.crop]);
+      const extra = (j.raw && j.raw.length) ? '\nOCR 读到：' + j.raw.join(' / ') : '';
+      setStatus('没读到车牌，请照着预览图手动输入' + extra);
+      return;
+    }
+    showPlates(j.candidates);
+  } catch (e) {
+    setStatus('识别异常：' + e);
+  }
+}
+track.addEventListener('click', e => {
+  if (e.target.closest('.handle')) return;
+  const rect = track.getBoundingClientRect();
+  $('video').currentTime = (e.clientX - rect.left) / rect.width * duration;
+});
+
+$('preview').onclick = () => {
+  const v = $('video');
+  seekVideo(selStart, true);  // 自己触发的 seek，别让黄线跟过来
+  v.play();
+  const stop = () => {
+    if (v.currentTime >= selEnd) {
+      v.removeEventListener('timeupdate', stop);
+      progSeekAt = performance.now();  // 预览到片段尾的自动暂停不算用户暂停，不触发黄线同步
+      v.pause();
+    }
+  };
+  v.addEventListener('timeupdate', stop);
+};
+
+$('clipBtn').onclick = async () => {
+  if (!fileId) return setStatus('请先上传视频');
+  const dur = selEnd - selStart;
+  if (dur < 5 || dur > 20) return setStatus('片段时长需在 5~20 秒之间');
+  if (vioT < selStart - 0.05 || vioT > selEnd + 0.05)
+    return setStatus('违章时刻不在片段范围内，请调整绿线或红线');
+  const btn = $('clipBtn');
+  btn.disabled = true;
+  setStatus('生成片段中…');
+  try {
+    const r = await F('/api/clip', { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ id: fileId, start: selStart, end: selEnd }) });
+    const j = await r.json();
+    if (!j.ok) return setStatus('剪辑失败：' + j.error);
+    if (clipId) F('/api/clip/' + clipId, { method: 'DELETE' });  // 新片段成功后再删旧的
+    clipId = j.id;
+    // 违法时间 = 片段起点时刻 + 违章标记偏移
+    setAutoTime(estWallClock());
+    $('clip').src = j.url;
+    $('clipWrap').style.display = 'block';
+    $('clipCtrl').style.display = 'flex';
+    $('clipBar').style.display = 'flex';
+    $('clipInfo').textContent = `已生成片段：${fmt(selStart)} - ${fmt(selEnd)}`;
+    ocrTime(j.id, vioT - selStart);
+  } finally {
+    btn.disabled = false;
+  }
+};
+$('useWhole').onclick = async () => {
+  if (!fileId) return setStatus('请先上传视频');
+  const btn = $('useWhole');
+  btn.disabled = true;
+  setStatus('使用整个视频…');
+  try {
+    const r = await F('/api/clip/use', { method: 'POST',
+      headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: fileId }) });
+    const j = await r.json();
+    if (!j.ok) return setStatus('失败：' + j.error);
+    if (clipId) F('/api/clip/' + clipId, { method: 'DELETE' });
+    clipId = j.id;
+    const d = duration || j.duration || 0;
+    if (!duration) duration = d;
+    selStart = 0; selEnd = d; renderTimeline();
+    setAutoTime(estWallClock());
+    $('clip').src = j.url;
+    $('clipWrap').style.display = 'block';
+    $('clipCtrl').style.display = 'flex';
+    $('clipBar').style.display = 'flex';
+    $('clipInfo').textContent = `已使用整个视频：${fmt(0)} - ${fmt(d)}`;
+    ocrTime(j.id, vioT);
+    setStatus('');
+  } finally {
+    btn.disabled = false;
+  }
+};
+$('clipDel').onclick = async () => {
+  if (!clipId) return;
+  F('/api/clip/' + clipId, { method: 'DELETE' });
+  clipId = null;
+  hideClip();
+  $('clip').src = '';
+  setStatus('片段已删除，可重新生成');
+};
+
+/* ---- 片段播放 ---- */
+const clip = $('clip');
+function hideClip() {
+  $('clipWrap').style.display = 'none';
+  $('clipCtrl').style.display = 'none';
+  $('clipBar').style.display = 'none';
+  $('clipInfo').textContent = '';
+}
+clip.ontimeupdate = () => {
+  $('clipSeek').value = clip.currentTime;
+  $('clipTime').textContent = `${fmt(clip.currentTime)} / ${fmt(clip.duration || 0)}`;
+};
+clip.onloadedmetadata = () => { $('clipSeek').max = clip.duration || 0; };
+$('clipPlay').onclick = () => {
+  if (clip.paused) clip.play(); else clip.pause();
+  $('clipPlay').textContent = clip.paused ? '▶' : '❚❚';
+};
+$('clipSeek').oninput = () => { clip.currentTime = +$('clipSeek').value; };
+
+
+let lastCands = [];
+
+function showPlates(cands) {
+  lastCands = cands;
+  const box = $('probePlates');
+  box.textContent = '';
+  for (const c of cands) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'plate-chip';
+    b.textContent = c.plate;
+    const n = document.createElement('span');
+    n.className = 'plate-votes';
+    n.textContent = '×' + c.votes;
+    b.appendChild(n);
+    b.onclick = e => {
+      if (e.target.tagName === 'INPUT') return;
+      if (b.classList.contains('active')) editChip(b, c.plate);  // 再点一次就地改
+      else applyPlate(c.plate, b);
+    };
+    box.appendChild(b);
+  }
+  $('probePlateBox').style.display = 'flex';
+  setPlateCrops(cropList(cands[0]));
+  const top = cands[0], second = cands[1];
+  const sameSerial = cands.every(c => c.plate.slice(1) === top.plate.slice(1));
+  // 有多数票直接填；各候选只是省份不同（序号一致）时也填，省份让用户点选
+  const sure = sameSerial
+    || (top.votes >= 2 && (!second || top.votes > second.votes))
+    || (!second && top.conf >= 0.8);
+  if (sure) {
+    applyPlate(top.plate, box.firstChild);
+    const noColor = !top.color ? '（颜色没认出来，请手动确认）' : '';
+    setStatus(sameSerial && second
+      ? `序号 ${top.plate.slice(1)} 一致，省份有歧义（${cands.map(c => c.plate[0]).join('/')}），已按最高分填 ${top.plate[0]}，可点其他候选` + noColor
+      : `已填入 ${top.plate}，请核对（再点一次可就地修改）` + noColor);
+  } else {
+    applyPlate(top.plate, box.firstChild);
+    setStatus('识别不确定，已按最高分填入 ' + top.plate + '，可点其他候选更正' +
+              (top.color ? '' : '（颜色没认出来，请手动确认）'));
+  }
+}
+
+// 就地修改：把 chip 变成输入框，回车/失焦生效，Esc 还原
+function editChip(b, plate) {
+  if (b.querySelector('input')) return;
+  const width = b.offsetWidth;  // 先量宽度，换输入框后框不变大
+  b.textContent = '';
+  const inp = document.createElement('input');
+  inp.value = plate;
+  inp.style.width = Math.max(40, width - 26) + 'px';  // 扣掉左右 padding 和边框
+  b.appendChild(inp);
+  inp.focus();
+  inp.select();
+  let done = false;
+  const finish = ok => {
+    if (done) return;
+    done = true;
+    const v = ok ? inp.value.trim().toUpperCase() : '';
+    b.textContent = v || plate;
+    applyPlate(v || plate, b);
+  };
+  inp.onblur = () => finish(true);
+  inp.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+    if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  };
+}
+
+function applyPlate(plate, el) {
+  for (const b of $('probePlates').children) b.classList.toggle('active', b === el);
+  const c = lastCands.find(x => x.plate === plate);
+  if (c) setPlateCrops(cropList(c));
+  if (c && c.color) setPlateColor(c.color);
+  selectedSfjc = plate[0];
+  $('sfjcBtn').textContent = selectedSfjc + ' ▾';
+  $('plateNum').value = plate.slice(1);
+  localStorage.setItem('shjj_sfjc_sel', selectedSfjc);
+  localStorage.setItem('shjj_plate', plate.slice(1));
+}
+
+// 候选最多展示组内最清晰的两帧，方便对照
+function cropList(c) {
+  if (!c) return [];
+  return (c.crops && c.crops.length ? c.crops : (c.crop ? [c.crop] : [])).slice(0, 2);
+}
+
+function setPlateCrops(crops) {
+  const imgs = [$('probePlate'), $('probePlate2')];
+  const list = (crops || []).slice(0, 2);
+  imgs.forEach((el, i) => {
+    if (list[i]) {
+      el.src = list[i];
+      el.style.display = 'block';
+    } else {
+      el.style.display = 'none';
+      el.removeAttribute('src');
+    }
+  });
+  $('probePlateHint').style.display = list.length ? 'none' : 'block';
+}
+
+function setPlateColor(color) {
+  const btn = document.querySelector(`.color-btn[data-color="${color}"]`);
+  if (btn) btn.click();
+}
+
+async function ocrTime(cid, offset) {
+  try {
+    const r = await F('/api/time', { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ clip_id: cid, offset }) });
+    const j = await r.json();
+    if (!j.ok || !j.best) return;
+    const ms = Date.parse(j.best.replace(' ', 'T'));
+    const before = $('time').value;
+    if (ms) setAutoTime(ms);
+    if ($('time').value !== before)
+      setStatus(`已按画面水印填入违法时间：${j.best}` +
+        (j.candidates.length > 1 ? '（多帧不一致，请核对）' : ''));
+  } catch (e) {}
+}
+
+/* ---- 地图 ---- */
+const map = L.map('map').setView([31.2304, 121.4737], 13);
+L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+  { subdomains: '1234', maxZoom: 18, attribution: '&copy; 高德地图' }).addTo(map);
+let marker = null;
+function pin(lat, lng) {
+  if (marker) map.removeLayer(marker);
+  marker = L.circleMarker([lat, lng], { radius: 8, color: '#c00', fillOpacity: .7 }).addTo(map);
+}
+// 查这个点的交警道路（GCJ02，wgs=true 表示传入的是视频 GPS 原始坐标）；失败时返回 null
+async function pickAt(lng, lat, wgs) {
+  $('coords').textContent = '查询交警道路库…';
+  const r = await F(`/api/address?lng=${lng}&lat=${lat}` + (wgs ? '&coord=wgs84' : ''));
+  const j = await r.json();
+  if (!j.ok) { $('coords').textContent = j.error; return null; }
+  pin(j.lat, j.lng);
+  bd = { lng: j.lng, lat: j.lat };
+  setAddress(j.address, j.candidates || []);
+  $('coords').textContent = `GCJ02: ${j.lng.toFixed(6)}, ${j.lat.toFixed(6)}`;
+  if (j.warn) setStatus(j.warn);
+  return j;
+}
+map.on('click', e => {
+  pin(e.latlng.lat, e.latlng.lng);
+  pickAt(e.latlng.lng, e.latlng.lat);
+});
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') $('searchBtn').click(); });
+$('searchBtn').onclick = async () => {
+  const q = $('q').value.trim();
+  if (!q) return;
+  const r = await F('/api/search?q=' + encodeURIComponent(q));
+  const j = await r.json();
+  if (!j.ok) { $('coords').textContent = j.error; return; }
+  map.setView([j.lat, j.lng], 17);
+  await pickAt(j.lng, j.lat);  // 搜到的只是地标，道路还得按坐标去交警库查
+};
+$('useGps').onclick = async () => {
+  if (!videoGps) return;
+  $('useGps').disabled = true;
+  setStatus('读取视频 GPS 位置…');
+  try {
+    const j = await pickAt(videoGps.lng, videoGps.lat, true);
+    if (!j) return setStatus('GPS 定位失败：' + $('coords').textContent);
+    map.setView([j.lat, j.lng], 17);
+    if (!j.warn) setStatus('已使用视频 GPS 位置');
+  } finally {
+    $('useGps').disabled = false;
+  }
+};
+
+/* ---- 地址候选 / 历史 ---- */
+// 候选是 {address, ddms?, roadlist?}；选中的那条连同 roadlist 一起提交，刷新后也要带出来
+function setRoad(c) {
+  selRoad = c && c.roadlist ? c : null;
+  localStorage.setItem('shjj_road', JSON.stringify(selRoad));
+}
+function setAddress(addr, cands) {
+  $('address').value = addr;
+  localStorage.setItem('shjj_address', addr);
+  localStorage.setItem('shjj_bd', JSON.stringify(bd));
+  candidates = cands || [];
+  setRoad(candidates[0]);
+  renderCandidates();
+  // 地图选的是「中环路 某小区 北」，网页平台只认路名，拿路名去查；交警道路带了区划代码就只看这个区
+  webRoads(addr.split(/\s/)[0], selRoad ? selRoad.roadlist.XZQH : '');
+}
+// 网页通道的违法地点只认平台道路库里的名字（如「黄浦-南京东路/福建中路」），必须从候选里点一条
+async function webRoads(q, xzqh = '') {
+  if (channel !== 'web' || !webLoggedIn || q.replace(/[^一-龥]/g, '').length < 2) return;
+  const j = await (await F('/api/wroads?q=' + encodeURIComponent(q) +
+                           '&xzqh=' + encodeURIComponent(xzqh || ''))).json();
+  if (!j.ok) return setStatus(j.error);
+  candidates = j.roads.map(a => ({ address: a, web: true }));
+  renderCandidates();
+  if (!j.roads.length) setStatus(`网页平台道路库里没有「${q}」，换个路名试试，如只输「中环路」`);
+}
+function renderCandidates() {
+  const box = $('candidates');
+  box.innerHTML = '';
+  for (const c of candidates) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    const active = c.roadlist ? c === selRoad : c.address === $('address').value;
+    b.className = 'candidate' + (active ? ' active' : '');
+    // 同一条中环路有外侧/内侧/匝道，只看路名分不清，后面带上警务路段描述
+    b.textContent = c.ddms && c.ddms !== c.address ? `${c.address}（${c.ddms}）` : c.address;
+    b.onclick = () => {
+      $('address').value = c.address;
+      localStorage.setItem('shjj_address', c.address);
+      if (c.web) localStorage.setItem('shjj_wroad', webRoad = c.address);
+      else setRoad(c);
+      renderCandidates();
+    };
+    box.appendChild(b);
+  }
+}
+function loadAddrHistory() {
+  try { return JSON.parse(localStorage.getItem('shjj_addr_history_v2') || '[]'); } catch (e) { return []; }
+}
+function saveHistory(addr, lng, lat) {
+  if (!addr || lng == null || lat == null) return;
+  const h = loadAddrHistory().filter(x => !(x.address === addr && x.lng === lng && x.lat === lat));
+  h.unshift({ address: addr, lng, lat, road: selRoad, ts: Date.now() });
+  localStorage.setItem('shjj_addr_history_v2', JSON.stringify(h.slice(0, 5)));
+}
+function renderHistory() {
+  const box = $('histList');
+  box.innerHTML = '';
+  const h = loadAddrHistory();
+  if (!h.length) {
+    box.innerHTML = '<div class="muted">暂无历史地址</div>';
+    return;
+  }
+  for (const x of h) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'wfxw-item';
+    b.textContent = x.address;
+    b.onclick = () => {
+      bd = { lng: x.lng, lat: x.lat };
+      $('address').value = x.address;
+      localStorage.setItem('shjj_address', x.address);
+      localStorage.setItem('shjj_bd', JSON.stringify(bd));
+      $('coords').textContent = `GCJ02: ${x.lng.toFixed(6)}, ${x.lat.toFixed(6)}`;
+      candidates = [];
+      setRoad(x.road);  // 旧版历史没有 road，提交前会提示重新点选
+      renderCandidates();
+      $('histModal').style.display = 'none';
+    };
+    box.appendChild(b);
+  }
+}
+$('histBtn').onclick = () => { renderHistory(); $('histModal').style.display = 'flex'; };
+$('histClose').onclick = () => { $('histModal').style.display = 'none'; };
+
+/* ---- 表单 ---- */
+const localDT = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60000)
+  .toISOString().slice(0, 16);
+// 记录仪文件名里通常就带录制时间，比文件修改时间更可靠
+function fileNameTime(name) {
+  const m = String(name).match(/(20\d{2})\D?(\d{2})\D?(\d{2})\D?(\d{2})\D?(\d{2})\D?(\d{2})/);
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
+  const t = new Date(y, mo - 1, d, h, mi, s).getTime();
+  return t > Date.now() + 86400000 ? null : t;
+}
+const fileStart = f => fileNameTime(f.name) || f.lastModified || Date.now();
+// 片段起点时刻：文件名时间最可靠，否则用文件修改时间（录完的时刻）倒推
+// shortcut: 多文件按总时长倒推会轻微漂移，单文件最准
+function estWallClock() {
+  if (wallBase != null) return wallBase + vioT * 1000;  // 水印校准过的基准
+  const f = selectedFiles[0];
+  if (!f) return Date.now();
+  const t0 = fileNameTime(f.name);
+  return (t0 || (f.lastModified || Date.now()) - duration * 1000) + vioT * 1000;
+}
+let autoTime = localDT(Date.now());
+$('time').value = autoTime;
+// 用户手改过（值已不等于上次自动填的）就不再覆盖
+function setAutoTime(ms) {
+  if ($('time').value !== autoTime) return;
+  autoTime = localDT(ms);
+  $('time').value = autoTime;
+}
+
+$('wfxwBtn').textContent = selectedWfxw || '请选择违法行为';
+
+function renderWfxwList() {
+  const box = $('wfxwList');
+  box.innerHTML = '';
+  const ordered = selectedWfxw
+    ? [selectedWfxw, ...WFXW_LIST.filter(x => x !== selectedWfxw)]
+    : WFXW_LIST;
+  for (const s of ordered) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'wfxw-item' + (s === selectedWfxw ? ' active' : '');
+    b.textContent = s;
+    b.onclick = () => {
+      selectedWfxw = s;
+      localStorage.setItem('shjj_last_wfxw', s);
+      $('wfxwBtn').textContent = s;
+      $('wfxwModal').style.display = 'none';
+    };
+    box.appendChild(b);
+  }
+}
+$('wfxwBtn').onclick = async () => {
+  const btn = $('wfxwBtn');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '获取违法行为…';
+  try {
+    await refreshCodes();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = selectedWfxw || '请选择违法行为';
+  }
+  renderWfxwList();
+  $('wfxwModal').style.display = 'flex';
+};
+$('wfxwClose').onclick = () => { $('wfxwModal').style.display = 'none'; };
+
+document.querySelectorAll('.color-btn').forEach(btn => {
+  btn.onclick = () => {
+    selectedColor = btn.dataset.color;
+    localStorage.setItem('shjj_color', selectedColor);
+    document.querySelectorAll('.color-btn').forEach(b => b.classList.toggle('selected', b === btn));
+  };
+});
+
+let sfjcTarget = 'plate';
+function renderSfjcGrid() {
+  const g = $('sfjcGrid');
+  g.innerHTML = '';
+  for (const s of SFJC_LIST) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    const cur = sfjcTarget === 'jz' ? selectedJzProv : selectedSfjc;
+    b.className = 'sfjc-item' + (s === cur ? ' active' : '');
+    b.textContent = s;
+    b.onclick = () => {
+      if (sfjcTarget === 'jz') {
+        selectedJzProv = s;
+        localStorage.setItem('shjj_jz_prov', s);
+        $('wPlateBtn').textContent = s + ' ▾';
+      } else {
+        selectedSfjc = s;
+        localStorage.setItem('shjj_sfjc_sel', s);
+        $('sfjcBtn').textContent = s + ' ▾';
+      }
+      $('sfjcModal').style.display = 'none';
+    };
+    g.appendChild(b);
+  }
+}
+$('sfjcBtn').onclick = () => {
+  sfjcTarget = 'plate'; renderSfjcGrid(); $('sfjcModal').style.display = 'flex';
+};
+$('wPlateBtn').onclick = () => {
+  sfjcTarget = 'jz'; renderSfjcGrid(); $('sfjcModal').style.display = 'flex';
+};
+$('sfjcClose').onclick = () => { $('sfjcModal').style.display = 'none'; };
+
+/* ---- 设置 ---- */
+function setTgt(v) {
+  tgtValue = (v || '').trim();
+  $('cfgTgt').value = tgtValue;
+  $('tgtState').textContent = tgtValue
+    ? 'TGT：已设置（' + tgtValue.slice(0, 8) + '…）' : 'TGT：未设置（请在上方填写或从设备读取）';
+}
+async function parseJson(r) {
+  const t = await r.text();
+  try { return JSON.parse(t); }
+  catch { return { ok: false, error: `HTTP ${r.status}：${t.slice(0, 200)}` }; }
+}
+function shortVer(v) {
+  const m = String(v || '').match(/version\s+([^\s]+)/i);
+  return m ? m[1] : String(v || '').split(/\s+/)[0];
+}
+async function checkTools() {
+  try {
+    const j = await parseJson(await F('/api/check_tools'));
+    if (!j.ok) {
+      ['cfgFfmpegInfo', 'cfgAdbInfo', 'cfgExiftoolInfo']
+        .forEach(id => $(id).textContent = '检测失败：' + j.error);
+      $('cfgWarn').style.display = '';
+      return;
+    }
+    for (const [name, st] of Object.entries(j.tools)) {
+      const cap = name[0].toUpperCase() + name.slice(1);
+      const dot = $(name + 'Dot');
+      if (dot) dot.className = 'dot ' + (st.ok ? 'ok' : 'bad');
+      const info = $('cfg' + cap + 'Info');
+      if (info) info.textContent = st.ok
+        ? '已安装' + (st.version ? ' · ' + shortVer(st.version) : '')
+        : (st.path ? '不可用' : '未找到');
+      const input = $('cfg' + cap);
+      if (input && st.path) input.value = st.path;
+    }
+    $('cfgWarn').style.display = (j.tools.ffmpeg && j.tools.ffmpeg.ok) ? 'none' : '';
+  } catch (e) {}
+}
+async function loadCfg() {
+  ['cfgFfmpegInfo', 'cfgAdbInfo', 'cfgExiftoolInfo'].forEach(id => $(id).textContent = '检测中…');
+  $('cfgLprInfo').textContent = '';
+  try {
+    const j = await parseJson(await F('/api/config'));
+    $('cfgFfmpeg').value = j.ffmpeg || '';
+    $('cfgAdb').value = j.adb || '';
+    $('cfgExiftool').value = j.exiftool || '';
+    $('cfgAk').value = j.baidu_ak || '';
+    $('cfgAmap').value = j.amap_key || '';
+    $('cfgLpr').value = j.lpr_dir || '';
+    $('cfgLprInfo').textContent = j.lpr_ok
+      ? '车牌专用模型已加载' : '没有车牌专用模型，识别会退回较慢的通用 OCR';
+  } catch (e) {
+    $('cfgLprInfo').textContent = '读取设置失败：' + e;
+  }
+  checkTools();
+}
+function showSettings() {
+  view = 'settings';
+  applyChannel();
+  loadCfg();
+}
+$('tabCfg').onclick = showSettings;
+document.querySelectorAll('.installBtn').forEach(btn => {
+  btn.onclick = async () => {
+    const tool = btn.dataset.tool;
+    const info = $('cfg' + tool[0].toUpperCase() + tool.slice(1) + 'Info');
+    btn.disabled = true;
+    if (info) info.textContent = '安装中，可能需要几分钟…';
+    try {
+      const j = await parseJson(await F('/api/install_tool', { method: 'POST',
+        headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tool }) }));
+      if (!j.ok) { if (info) info.textContent = j.error; return; }
+      if (tool === 'ffmpeg') $('cfgFfmpeg').value = j.path;
+      if (tool === 'adb') $('cfgAdb').value = j.path;
+      if (tool === 'exiftool') $('cfgExiftool').value = j.path;
+      if (info) info.textContent = '安装完成，检测中…';
+      checkTools();
+    } catch (e) {
+      if (info) info.textContent = '安装失败：' + e;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+});
+// 设置页没有保存按钮：输入框失焦/变更时自动保存
+const CFG_FIELDS = { cfgFfmpeg: 'ffmpeg', cfgAdb: 'adb', cfgExiftool: 'exiftool',
+                     cfgAk: 'baidu_ak', cfgAmap: 'amap_key', cfgLpr: 'lpr_dir' };
+for (const [id, key] of Object.entries(CFG_FIELDS)) {
+  $(id).addEventListener('change', async () => {
+    const j = await parseJson(await F('/api/config', { method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ [key]: $(id).value }) }));
+    if (!j.ok) return setStatus('保存失败：' + j.error);
+    setStatus('设置已保存');
+    if (key === 'lpr_dir') {
+      $('cfgLprInfo').textContent = j.lpr_ok
+        ? '车牌专用模型已加载' : '没有车牌专用模型，识别会退回较慢的通用 OCR';
+    } else if (key !== 'baidu_ak' && key !== 'amap_key') {
+      checkTools();
+    }
+  });
+}
+$('cfgPullTgt').onclick = async () => {
+  const serial = $('cfgSerial').value.trim();
+  setStatus('从设备读取 TGT…');
+  const r = await F('/api/tgt' + (serial ? '?serial=' + encodeURIComponent(serial) : ''));
+  const j = await r.json();
+  if (!j.ok || !j.tgt) { setStatus('读取失败：' + (j.error || '未找到 TGT')); return; }
+  $('cfgTgt').value = j.tgt;
+  setTgt(j.tgt);
+  await F('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ tgt: j.tgt }) });  // 存进 config.json，重启后不用重读
+  setStatus('已读取 TGT');
+};
+$('tgtSave').onclick = async () => {
+  setTgt($('cfgTgt').value);
+  const j = await (await F('/api/config', { method: 'POST',
+    headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tgt: tgtValue }) })).json();
+  setStatus(j.ok ? 'TGT 已保存' : '保存失败：' + j.error);
+};
+$('devRefresh').onclick = async () => {
+  $('devInfo').textContent = '读取设备…';
+  try {
+    const j = await (await F('/api/devices')).json();
+    if (!j.ok) return $('devInfo').textContent = '读取失败：' + j.error;
+    if (!j.devices.length) return $('devInfo').textContent = '没有检测到 adb 设备';
+    $('devInfo').textContent = j.devices.map(d => {
+      const label = [d.brand, d.model].filter(Boolean).join(' ') || '未知型号';
+      return `${d.serial} · ${label}${d.android ? ' · Android ' + d.android : ''}`;
+    }).join('；');
+    if (!$('cfgSerial').value.trim()) $('cfgSerial').value = j.devices[0].serial;
+  } catch (e) { $('devInfo').textContent = '读取失败：' + e; }
+};
+
+// 同一时间只发一个请求；超时后它在后台继续跑完，结果存下来留给下次打开
+let codesPending = null;
+function fetchCodes() {
+  return codesPending ||= (async () => {
+    try {
+      const r = await F('/api/codes', { method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ tgt: tgtValue }) });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.expired ? 'TGT 已失效，请到设置里重新从设备读取' : j.error);
+      WFXW_LIST = j.items.map(x => x.DMMS);
+      SFJC_LIST = j.sfjc.map(x => x.DMMS);
+      localStorage.setItem('shjj_wfxw', JSON.stringify(WFXW_LIST));
+      localStorage.setItem('shjj_sfjc', JSON.stringify(SFJC_LIST));
+      if (!WFXW_LIST.includes(selectedWfxw)) selectedWfxw = '';
+      if (!SFJC_LIST.includes(selectedSfjc)) selectedSfjc = SFJC_LIST[0] || '沪';
+      localStorage.setItem('shjj_sfjc_sel', selectedSfjc);
+      $('sfjcBtn').textContent = selectedSfjc + ' ▾';
+      if (!$('wfxwBtn').disabled) $('wfxwBtn').textContent = selectedWfxw || '请选择违法行为';
+      setLocalTip('');  // 拿到官方最新列表了（包括超时后在后台晚到的）
+      // 晚到时弹窗可能还开着、显示的是本地列表；一起换成官方的，黄字消失才名副其实
+      if ($('wfxwModal').style.display === 'flex') renderWfxwList();
+    } finally {
+      codesPending = null;
+    }
+  })();
+}
+// 违法行为标题旁的黄色提示：reason 为空表示当前是官方实时列表
+function setLocalTip(reason, detail) {
+  document.querySelectorAll('.local-tip').forEach(e => {
+    e.textContent = reason ? `⚠ 当前为本地保存的列表（${reason}）` : '';
+    e.title = detail || '';
+    e.style.display = reason ? '' : 'none';
+  });
+}
+// 每次打开违法行为列表都实时向官方拉一次；5 秒内拿不到就先用本地存的（上次成功的结果，或内置列表）
+// 实测官方接口 1～4 秒波动，偶尔十几秒
+async function refreshCodes() {
+  let timer;
+  try {
+    await Promise.race([fetchCodes(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(
+        new Error('超过 5 秒，后台还在获取，拿到后自动更新'), { timeout: true })), 5000);
+    })]);
+  } catch (e) {
+    const m = e.message || '';
+    setLocalTip(e.timeout ? '实时获取超时' : m.startsWith('TGT 已失效') ? 'TGT 已失效'
+      : m.startsWith('缺少 TGT') ? '未设置 TGT' : '实时获取失败', m);
+    // 没设 TGT（只用网页通道）时拉不到是常态，不每次都弹提示，黄字已经够了
+    if (tgtValue) setStatus('违法行为列表实时获取失败，已用本地保存的列表：' + m);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ---- 通道切换 / 网页版登录 ---- */
+// 两个通道的违法行为列表实测完全一致（31 条、顺序相同），共用 WFXW_LIST，不随网页登录状态变
+function setWState(t) { $('wState').textContent = t; }
+function renderWebLogin() {
+  document.querySelectorAll('#webLogin .loginInputs').forEach(e => {
+    e.style.display = webLoggedIn ? 'none' : '';
+  });
+  $('wLogout').style.display = webLoggedIn ? '' : 'none';
+}
+async function refreshWebStatus() {
+  try {
+    const j = await (await F('/api/wstatus')).json();
+    const now = !!(j.ok && j.logged_in);
+    if (now === webLoggedIn) { renderWebLogin(); return; }
+    webLoggedIn = now;
+    if (now) {
+      const p = j.phone || '';
+      setWState(p ? '已登录 ' + p.slice(0, 3) + '****' + p.slice(7) : '已登录');
+      if (j.name && !$('wName').value.trim()) $('wName').value = j.name;
+    } else {
+      setWState('未登录（登录已过期，请重新登录）');
+      setStatus('网页登录已过期，请重新登录');
+    }
+    renderWebLogin();
+  } catch (e) {}
+}
+$('wLogout').onclick = async () => {
+  await F('/api/wlogout', { method: 'POST', headers: {'Content-Type':'application/json'},
+    body: '{}' });
+  webLoggedIn = false;
+  setWState('未登录');
+  renderWebLogin();
+  setStatus('已退出网页版登录');
+};
+function applyChannel() {
+  const web = channel === 'web';
+  const settings = view === 'settings', hist = view === 'history',
+        arch = view === 'archive';
+  $('reportView').style.display = view === 'report' ? '' : 'none';
+  $('cfgPanel').style.display = settings ? '' : 'none';
+  $('histPanel').style.display = hist ? '' : 'none';
+  $('archPanel').style.display = arch ? '' : 'none';
+  $('tabCfg').classList.toggle('active', settings);
+  $('tabHist').classList.toggle('active', hist);
+  $('tabArch').classList.toggle('active', arch);
+  $('tabApp').classList.toggle('active', view === 'report' && !web);
+  $('tabWeb').classList.toggle('active', view === 'report' && web);
+  $('webLogin').style.display = web ? 'block' : 'none';
+  $('webExtra').style.display = web ? 'block' : 'none';
+  document.querySelectorAll('.appOnly').forEach(e => { e.style.display = web ? 'none' : ''; });
+  // 网页版只提交地址文字，允许手动填写；地图选点变成可选
+  $('address').readOnly = !web;
+  $('address').placeholder = web ? '输入路名（如：南京东路福建中路），再从下方候选里选一条' : '点击地图或搜索后自动填入';
+  if (!WFXW_LIST.includes(selectedWfxw)) selectedWfxw = '';
+  $('wfxwBtn').textContent = selectedWfxw || '请选择违法行为';
+  renderWebLogin();
+}
+$('tabApp').onclick = () => {
+  channel = 'app'; view = 'report'; localStorage.setItem('shjj_channel', 'app'); applyChannel();
+};
+$('tabWeb').onclick = () => {
+  channel = 'web'; view = 'report'; localStorage.setItem('shjj_channel', 'web'); applyChannel();
+};
+
+$('wSend').onclick = async () => {
+  const phone = $('wPhone').value.trim();
+  if (!/^1\d{10}$/.test(phone)) return setStatus('请输入正确的手机号');
+  $('wSend').disabled = true;
+  setStatus('发送验证码…');
+  try {
+    const j = await (await F('/api/wlogin/send', { method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ phone }) })).json();
+    setStatus(j.ok ? '验证码已发送，请查收短信' : '发送失败：' + j.error);
+  } finally { $('wSend').disabled = false; }
+};
+let whistPage = 1, whistTotal = 0, whistStart = '', whistEnd = '';
+const dayStr = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+  .toISOString().slice(0, 10);
+function applyWhistDates() {
+  // 默认今年 1 月 1 日至今：半年区间会漏掉年初的记录（实测 143 条里 5 月前的都查不到）
+  if (!$('whistStart').value)
+    $('whistStart').value = new Date().getFullYear() + '-01-01';
+  if (!$('whistEnd').value) $('whistEnd').value = dayStr(new Date());
+  whistStart = $('whistStart').value;
+  whistEnd = $('whistEnd').value;
+}
+const WHIST_COLS = [['time', '违法时间'], ['place', '违法地点'], ['wfxw', '违法行为'],
+                    ['reported', '举报时间'], ['status', '状态'],
+                    ['result', '审核结果'], ['note', '备注']];
+// 官方接口自己分页（每页 10 条）；这里按需往下拉，攒够了在本地按 WHIST_PER 条一页显示
+const WHIST_PER = 10;
+let whistItems = [], whistNextSp = 1, whistRangeText = '';
+async function loadHistory(page) {
+  setStatus('查询历史举报…');
+  try {
+    while (whistNextSp === 1 || whistItems.length < Math.min(page * WHIST_PER, whistTotal)) {
+      const qs = new URLSearchParams({ page: String(whistNextSp) });
+      if (whistStart) qs.set('start', whistStart);
+      if (whistEnd) qs.set('end', whistEnd);
+      const r = await F('/api/whistory?' + qs.toString());
+      if (!r.ok) return setStatus('查询失败：HTTP ' + r.status + '（服务可能未重启）');
+      const j = await r.json();
+      if (!j.ok) return setStatus('查询失败：' + j.error);
+      whistTotal = j.total || 0;
+      whistRangeText = (j.start || '') + ' ~ ' + (j.end || '');
+      whistItems.push(...(j.items || []));
+      whistNextSp++;
+      if (!(j.items || []).length) break;  // total 不准时别死循环
+    }
+    whistPage = page;
+    const items = whistItems.slice((page - 1) * WHIST_PER, page * WHIST_PER);
+    const box = $('whistBody');
+    box.textContent = '';
+    if (items.length) {
+      const t = document.createElement('table');
+      t.className = 'hist-table';
+      const head = document.createElement('tr');
+      WHIST_COLS.forEach(([, label]) => {
+        const th = document.createElement('th');
+        th.textContent = label;
+        head.appendChild(th);
+      });
+      t.appendChild(head);
+      items.forEach(it => {
+        const tr = document.createElement('tr');
+        WHIST_COLS.forEach(([k]) => {
+          const td = document.createElement('td');
+          td.textContent = it[k] || '';
+          tr.appendChild(td);
+        });
+        t.appendChild(tr);
+      });
+      box.appendChild(t);
+    } else {
+      const p = document.createElement('div');
+      p.className = 'muted';
+      p.textContent = '没有记录';
+      box.appendChild(p);
+    }
+    const pages = Math.max(1, Math.ceil(Math.max(whistTotal, whistItems.length) / WHIST_PER));
+    $('whistTotal').textContent = whistTotal ? '共 ' + whistTotal + ' 条' : '';
+    $('whistRange').textContent = whistRangeText;
+    $('whistPage').textContent = '第 ' + whistPage + ' / ' + pages + ' 页';
+    $('whistPrev').disabled = whistPage <= 1;
+    $('whistNext').disabled = whistPage >= pages;
+    setStatus('');
+    loadArchive();  // 官方状态刚更新，存档里的「状态」跟着刷新
+  } catch (e) {
+    setStatus('查询异常：' + e);
+  }
+}
+$('whistSearch').onclick = () => {
+  if (!webLoggedIn) return setStatus('请先到「网页端举报」登录网页版，再回来查询');
+  applyWhistDates();
+  whistItems = []; whistNextSp = 1; whistTotal = 0;  // 换了日期范围，重新拉
+  loadHistory(1);
+};
+$('whistPrev').onclick = () => loadHistory(Math.max(1, whistPage - 1));
+$('whistNext').onclick = () => loadHistory(whistPage + 1);
+
+/* ---- APP 记录（lsjbcx，每页 20 条，点「下一页」加载） ---- */
+// 列顺序和官方 App 一致；颜色不单独一列，用车牌底色表示
+const AHIST_COLS = [['hphm', '被举报车辆'], ['jbsj', '举报时间'], ['wfsj', '违法时间'],
+                    ['wfdd', '违法地点'], ['wfxw', '违法行为'],
+                    ['shsj', '审核时间'], ['shjg', '反馈信息']];
+const fmtMsDate = ms => {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ` +
+         `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+// 每个 tab 缓存自己已拉过的页，来回切 tab / 翻回上一页都不再请求；
+// 同时写 localStorage，下次打开页面也能直接复用（一页约 12KB，7 页不到 100KB）
+const AHIST_KEY = 'shjj_ahist';
+const ahistCache = (() => {
+  try { return JSON.parse(localStorage.getItem(AHIST_KEY) || '{}'); } catch (e) { return {}; }
+})();
+let ahistTab = '已采纳', ahistPage = 1, ahistLoading = false;
+
+function ahistOf(tab) {
+  return ahistCache[tab] ||= { pages: {}, meta: null };
+}
+
+function saveAhist() {
+  try { localStorage.setItem(AHIST_KEY, JSON.stringify(ahistCache)); }
+  catch (e) { /* 配额满了就只留内存缓存 */ }
+}
+
+async function loadAppHistory(page, force) {
+  if (ahistLoading) return;
+  const c = ahistOf(ahistTab);
+  ahistPage = page;
+  if (force) { c.pages = {}; c.meta = null; }  // 强制刷新：整个 tab 缓存作废
+  if (!force && c.pages[page]) { renderAppHistory(); return; }
+  ahistLoading = true;
+  const box = $('ahistBody');
+  if (!c.pages[page]) box.textContent = '加载中…';
+  try {
+    const j = await parseJson(await F('/api/ahistory?' +
+      new URLSearchParams({ tab: ahistTab, page: String(page) })));
+    if (!j.ok) {
+      box.textContent = '加载失败：' + (j.expired ? 'TGT 已失效，请到设置里重新读取' : j.error);
+      return;
+    }
+    c.pages[page] = j.videoResult || [];
+    c.meta = { count: j.count, agree: j.agreeCount, disagree: j.disagreeCount,
+               pages: j.pageNoTotal || 1 };
+    saveAhist();
+    renderAppHistory();
+  } catch (e) {
+    box.textContent = '加载异常：' + e;
+  } finally {
+    ahistLoading = false;
+  }
+}
+
+function renderAppHistory() {
+  const c = ahistOf(ahistTab);
+  const items = c.pages[ahistPage] || [];
+  const pages = c.meta ? c.meta.pages : 1;
+  const box = $('ahistBody');
+  box.textContent = '';
+  if (!items.length) {
+    box.innerHTML = '<div class="muted">没有记录</div>';
+  } else {
+    const t = document.createElement('table');
+    t.className = 'hist-table';
+    const head = document.createElement('tr');
+    AHIST_COLS.forEach(([, label]) => {
+      const th = document.createElement('th');
+      th.textContent = label;
+      head.appendChild(th);
+    });
+    t.appendChild(head);
+    for (const it of items) {
+      const tr = document.createElement('tr');
+      for (const [k] of AHIST_COLS) {
+        const td = document.createElement('td');
+        if (k === 'hphm') {
+          // 车牌带颜色底色：省份简称 + 空格 + 号码
+          const span = document.createElement('span');
+          span.textContent = (it.hphm || '').slice(0, 1) + ' ' + (it.hphm || '').slice(1);
+          span.className = 'plate-mini ' + ({
+            '蓝色':'blue','绿色':'green','黄色':'yellow','黄绿':'yellowgreen',
+            '红黑':'redblack'}[it.hpys] || 'other');
+          td.appendChild(span);
+        } else {
+          td.textContent = (k === 'jbsj' || k === 'shsj') ? fmtMsDate(it[k]) : (it[k] || '');
+        }
+        tr.appendChild(td);
+      }
+      t.appendChild(tr);
+    }
+    box.appendChild(t);
+  }
+  const m = c.meta || {};
+  $('ahistTotal').textContent = m.count
+    ? `共 ${m.count} 条（已采纳 ${m.agree} / 未采纳 ${m.disagree} / ` +
+      `审核中 ${m.count - m.agree - m.disagree}）`
+    : '';
+  $('ahistPage').textContent = `第 ${ahistPage} / ${pages} 页`;
+  $('ahistPrev').disabled = ahistPage <= 1;
+  $('ahistNext').disabled = ahistPage >= pages;
+}
+document.querySelectorAll('.ahist-tab').forEach(btn => {
+  btn.onclick = () => {
+    const same = btn.dataset.tab === ahistTab;
+    document.querySelectorAll('.ahist-tab').forEach(b => b.classList.toggle('active', b === btn));
+    ahistTab = btn.dataset.tab;
+    // 再点当前 tab 才强制刷新，其余情况用缓存
+    loadAppHistory(1, same);
+  };
+});
+$('ahistPrev').onclick = () => loadAppHistory(Math.max(1, ahistPage - 1));
+$('ahistNext').onclick = () => loadAppHistory(ahistPage + 1);
+$('tabHist').onclick = () => {
+  view = 'history';
+  applyChannel();
+  applyWhistDates();  // 只填默认日期，官方记录要用户自己点「查询」
+  if (!whistItems.length) $('whistBody').textContent = webLoggedIn
+    ? '点「查询」加载网页平台记录。'
+    : '未登录网页版：先到「网页端举报」登录，再回来点「查询」。';
+  if (!ahistOf(ahistTab).pages[1]) loadAppHistory(1);  // 有缓存就不再请求
+};
+$('tabArch').onclick = () => {
+  view = 'archive';
+  applyChannel();
+  loadArchive();
+};
+
+/* ---- 本地存档 ---- */
+const fmtSize = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
+const ARCH_COLS = [['submitted', '提交时间'], ['channel', '通道'], ['time', '违法时间'],
+                   ['plate', '号牌'], ['wfxw', '违法行为'], ['address', '地点'],
+                   ['status', '状态'], ['size', '大小']];
+let archItems = [];
+async function loadArchive() {
+  const j = await parseJson(await F('/api/reports'));
+  if (!j.ok) return setStatus('读取本地存档失败：' + j.error);
+  archItems = j.items;
+  $('archTotal').textContent = `${j.items.length} 条，共 ${fmtSize(j.total_size)}`;
+  const box = $('archBody');
+  box.textContent = '';
+  if (!j.items.length) {
+    box.innerHTML = '<div class="muted">还没有存档，提交成功后会自动出现在这里</div>';
+    return;
+  }
+  const t = document.createElement('table');
+  t.className = 'hist-table';
+  const head = document.createElement('tr');
+  for (const [, label] of [...ARCH_COLS, ['', '操作']]) {
+    const th = document.createElement('th');
+    th.textContent = label;
+    head.appendChild(th);
+  }
+  t.appendChild(head);
+  for (const it of j.items) {
+    const tr = document.createElement('tr');
+    for (const [k] of ARCH_COLS) {
+      const td = document.createElement('td');
+      td.textContent = k === 'channel' ? (it.channel === 'web' ? '网页' : 'APP')
+        : k === 'size' ? fmtSize(it.size) + (it.has_video ? '' : '（视频已删）')
+        : k === 'status' ? [it.status, it.review].filter(Boolean).join('：') || '—'
+        : it[k] || '';
+      tr.appendChild(td);
+    }
+    const ops = document.createElement('td');
+    ops.style.whiteSpace = 'nowrap';
+    if (it.has_video) {
+      const a = document.createElement('a');
+      a.href = `/archive/${encodeURIComponent(it.id)}.mp4`;
+      a.target = '_blank';
+      a.textContent = '播放';
+      ops.append(a, ' ');
+      ops.appendChild(archBtn('删视频', () => archDelete([it], true)));
+    }
+    ops.appendChild(archBtn('删除', () => archDelete([it], false)));
+    tr.appendChild(ops);
+    t.appendChild(tr);
+  }
+  box.appendChild(t);
+}
+function archBtn(label, fn) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  b.onclick = fn;
+  return b;
+}
+// videoOnly：只删视频腾空间，保留举报信息；否则整条删除
+async function archDelete(items, videoOnly) {
+  items = videoOnly ? items.filter(x => x.has_video) : items;
+  if (!items.length) return setStatus('没有可删除的' + (videoOnly ? '视频' : '存档'));
+  const size = fmtSize(items.reduce((s, x) => s + x.size, 0));
+  const what = items.length === 1 ? `「${items[0].plate} ${items[0].wfxw}」` : `${items.length} 条`;
+  if (!confirm(`删除${what}的${videoOnly ? '视频（保留举报记录）' : '存档（视频和记录）'}，约 ${size}，不可恢复。确定？`))
+    return;
+  for (const x of items)
+    await F('/api/reports/' + encodeURIComponent(x.id) + (videoOnly ? '?video=1' : ''),
+            { method: 'DELETE' });
+  setStatus('已删除 ' + what);
+  loadArchive();
+}
+$('archDelVideos').onclick = () => archDelete(archItems, true);
+$('archDelAll').onclick = () => archDelete(archItems, false);
+
+$('wLogin').onclick = async () => {
+  const phone = $('wPhone').value.trim(), code = $('wCode').value.trim();
+  if (!phone || !code) return setStatus('请填写手机号和验证码');
+  setStatus('登录中…');
+  const j = await (await F('/api/wlogin', { method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ phone, code }) })).json();
+  if (!j.ok) return setStatus('登录失败：' + j.error);
+  webLoggedIn = true;
+  if (j.name && !$('wName').value.trim()) {
+    $('wName').value = j.name;
+    localStorage.setItem('shjj_wname', j.name);
+  }
+  setWState('已登录 ' + phone.slice(0, 3) + '****' + phone.slice(7));
+  applyChannel();
+  renderWebLogin();
+  setStatus('网页版登录成功');
+};
+refreshWebStatus();
+// 只有页面可见且窗口有焦点才算活跃；失焦/后台标签页不发心跳，让保活自然暂停
+function heartbeat() {
+  if (document.visibilityState === 'visible' && document.hasFocus()) refreshWebStatus();
+}
+setInterval(heartbeat, 60000);
+window.addEventListener('focus', refreshWebStatus);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshWebStatus();
+});
+applyChannel();
+checkTools();  // 页面加载就检查一次，ffmpeg 缺失时设置标签显示红点
+(async () => {
+  try {
+    const c = await (await F('/api/config')).json();
+    if (c.ok && c.tgt) setTgt(c.tgt);  // 上次保存的 TGT，重启浏览器也不用重填
+  } catch (e) {}
+})();
+
+/* ---- 草稿：刷新/关页后恢复视频、片段、时间轴和违法时间（其余表单项本来就存在 localStorage） ---- */
+function saveDraft() {
+  if (!fileId) return;  // 没有视频就不动旧草稿，避免还没选「恢复」就刷新时把它覆盖掉
+  if (clipId && clipId === submittedClip) return localStorage.removeItem('shjj_draft');
+  localStorage.setItem('shjj_draft', JSON.stringify({
+    fileId, clipId, selStart, selEnd, vioT, plateT, videoGps,
+    directOk: $('useWhole').style.display !== 'none',
+    time: $('time').value, autoTime, wallBase: estWallClock() - vioT * 1000,
+    names: selectedFiles.length ? selectedFiles.map(f => f.name) : restoredNames,
+    savedAt: Date.now(),
+  }));
+}
+addEventListener('pagehide', saveDraft);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') saveDraft();
+});
+(async () => {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem('shjj_draft') || 'null'); } catch (e) {}
+  if (!d || !d.fileId) return;
+  const alive = async id => !!id && (await fetch('/media/' + id, { method: 'HEAD' })).ok;
+  if (!await alive(d.fileId)) return localStorage.removeItem('shjj_draft');  // 超过 24 小时已被清理
+  const names = (d.names || []).join('、');
+  $('draftInfo').textContent = `发现未提交的数据（${new Date(d.savedAt).toLocaleString()}` +
+    `${names ? '：' + names : ''}${d.clipId ? '，含已生成的片段' : ''}），要恢复吗？`;
+  $('draftTip').style.display = '';
+  $('draftDiscard').onclick = () => {
+    localStorage.removeItem('shjj_draft');
+    $('draftTip').style.display = 'none';
+  };
+  $('draftRestore').onclick = async () => {
+    $('draftTip').style.display = 'none';
+    fileId = d.fileId;
+    restoredNames = d.names || [];
+    wallBase = d.wallBase ?? null;  // 没有 File 对象了，靠它继续推算违法时间
+    if (d.time) $('time').value = d.time;
+    if (d.autoTime) autoTime = d.autoTime;
+    $('useWhole').style.display = d.directOk ? '' : 'none';
+    showGps(d.videoGps);
+    playVideo('/media/' + fileId, () => { ({ selStart, selEnd, vioT, plateT } = d); });
+    if (await alive(d.clipId)) {
+      clipId = d.clipId;
+      $('clip').src = '/media/' + clipId;
+      $('clipWrap').style.display = 'block';
+      $('clipCtrl').style.display = 'flex';
+      $('clipBar').style.display = 'flex';
+      $('clipInfo').textContent = `已恢复片段：${fmt(d.selStart)} - ${fmt(d.selEnd)}`;
+    }
+    setStatus('已恢复上次的视频' + (clipId ? '和片段' : '') + '，其余表单已自动带出');
+  };
+})();
+
+/* ---- 提交确认 ---- */
+const colorClass = { '蓝色':'blue', '绿色':'green', '黄色':'yellow', '黄绿':'yellowgreen',
+                     '红黑':'redblack', '其他':'other' };
+
+function buildPayload() {
+  const address = $('address').value.trim();
+  const plate = selectedSfjc + $('plateNum').value.trim().toUpperCase();
+  return {
+    tgt: tgtValue, clip_id: clipId, address,
+    lng: bd.lng, lat: bd.lat,
+    // 地址文字可能手改过，GaoDeMiaoShu 要和提交的 wfdd 一致，其余保持路名控件原样
+    roadlist: JSON.stringify(selRoad
+      ? { ...selRoad.roadlist, GaoDeMiaoShu: address }
+      : { GaoDeMiaoShu: address, GaoDeX: bd.lng, GaoDeY: bd.lat }),
+    time: $('time').value.replace('T', ' '),
+    plate, color: selectedColor, wfxw: selectedWfxw,
+    notes: $('notes').value.trim(),
+  };
+}
+
+function buildWebPayload() {
+  return {
+    clip_id: clipId, address: $('address').value.trim(),
+    time: $('time').value.replace('T', ' '),
+    plate: selectedSfjc + $('plateNum').value.trim().toUpperCase(),
+    color: selectedColor, wfxw: selectedWfxw,
+    notes: $('notes').value.trim(),
+    name: $('wName').value.trim(),
+    idno: $('wIdno').value.trim().toUpperCase(),
+    jz_plate: selectedJzProv + $('wPlateNum').value.trim().toUpperCase(),
+  };
+}
+
+$('submit').onclick = () => {
+  if (!clipId) return setStatus('请先生成片段');
+  if (channel === 'web') {
+    if (!webLoggedIn) return setStatus('请先在上方登录网页版');
+    if (!$('wName').value.trim()) return setStatus('请填写举报人姓名');
+    if (!/^\d{17}[\dXx]$/.test($('wIdno').value.trim()))
+      return setStatus('请填写 18 位身份证号');
+    if (!$('wPlateNum').value.trim()) return setStatus('请填写举证车辆号牌');
+  } else if (!tgtValue) return setStatus('请先在上方填写或读取 TGT');
+  if (channel === 'app' && (!$('address').value.trim() || !bd))
+    return setStatus('请在地图上选择违法地址');
+  if (channel === 'app' && !selRoad)  // 没有交警道路信息，上传完视频才会被「道路信息校验失败」打回
+    return setStatus('这个地址没有交警道路信息，请在地图上重新点选并选择一条道路');
+  if (channel === 'web' && !$('address').value.trim())
+    return setStatus('请填写或选择违法地址');
+  if (channel === 'web' && $('address').value.trim() !== webRoad)
+    return setStatus('请在地址下方的候选里点选一条道路：网页平台只认它道路库里的名字，否则会报「违法地址未找到」');
+  if (!selectedWfxw) return setStatus('请选择违法行为');
+  // 同一片段换个违法行为再报是允许的；同一行为再报一次多半是误点
+  if (submittedPairs.has(clipId + '|' + selectedWfxw) &&
+      !confirm(`这个片段已经用「${selectedWfxw}」举报成功过，确定再提交一次？`)) return;
+  if (!$('plateNum').value.trim()) return setStatus('请填写号牌号码');
+  const t = $('time').value;
+  if (!t || t < localDT(Date.now() - 864000000) || t > localDT(Date.now()))
+    return setStatus('违法时间需在最近 10 天内');
+
+  const p = channel === 'web' ? buildWebPayload() : buildPayload();
+  const cls = colorClass[p.color] || 'other';
+  const plateEl = $('platePreview');
+  plateEl.className = 'plate-preview ' + cls;
+  plateEl.textContent = p.plate;
+  $('cTime').textContent = p.time;
+  $('cAddr').textContent = p.address;
+  const s = $('summary');
+  s.textContent = '';
+  const add = (k, v) => {
+    const d = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = k + '：';
+    d.append(b, v);
+    s.appendChild(d);
+  };
+  add('违法行为', p.wfxw);
+  add('片段', `${fmt(selStart)} - ${fmt(selEnd)}（${(selEnd - selStart).toFixed(1)} 秒）`);
+  if (p.notes) add('备注', p.notes);
+  $('confirmModal').style.display = 'flex';
+};
+$('cancelSubmit').onclick = () => { $('confirmModal').style.display = 'none'; };
+
+$('confirmSubmit').onclick = async () => {
+  const web = channel === 'web';
+  const p = web ? buildWebPayload() : buildPayload();
+  $('confirmModal').style.display = 'none';
+  $('submit').disabled = true;
+  setStatus('上传视频并提交中，通常要 1 分钟左右，进度见运行 app.py 的终端（也写在 app.log）…');
+  try {
+    const r = await F(web ? '/api/wsubmit' : '/api/submit',
+      { method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(p) });
+    const j = await r.json();
+    if (j.ok && !web) saveHistory(p.address, p.lng, p.lat);
+    if (j.ok) {
+      submittedClip = p.clip_id;
+      submittedPairs.add(p.clip_id + '|' + p.wfxw);
+      localStorage.removeItem('shjj_draft');
+    }
+    setStatus(j.ok ? '提交成功：' + (web ? j.result : '\n' + JSON.stringify(j.result, null, 2))
+                   : (j.expired ? 'TGT 已失效，请到设置里重新从设备读取' : '提交失败：' + j.error));
+  } catch (e) {
+    setStatus('提交异常：' + e);
+  } finally {
+    $('submit').disabled = false;
+  }
+};
+
+document.querySelectorAll('.modal').forEach(m => {
+  m.addEventListener('click', e => { if (e.target === m) m.style.display = 'none'; });
+});
+</script>
+</body>
+</html>

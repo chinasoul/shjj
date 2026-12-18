@@ -1,0 +1,1076 @@
+#!/usr/bin/env python3
+"""上海交警违法视频举报 · 本地 Web 端。
+
+启动：.venv/bin/python app.py
+打开：http://127.0.0.1:8000
+"""
+import json
+import logging
+import mmap
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import traceback
+import urllib.parse
+import uuid
+
+from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
+
+import shweb
+from pick_address import (amap_candidates, convert, lmkj_post, nearby_address,
+                          nearby_candidates, place, police_candidates, set_ak, set_amap_key)
+from shjj_report import (api, keygen, list_devices, pull_tgt, set_adb, upload_video,
+                         history_list, history_stat, HISTORY_TABS)
+from vision import (crop_box, probe_vehicles,
+                    read_plate_at, read_time, set_lpr_dir, _lpr_available)
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+UPLOADS = os.path.join(ROOT, "uploads")
+CLIPS = os.path.join(ROOT, "clips")
+PROXIES = os.path.join(ROOT, "proxies")  # 浏览器放不了的编码，转一份 H.264 预览
+REPORTS = os.path.join(ROOT, "reports")  # 提交成功的片段和举报信息，不参与 24 小时清理
+for _d in (UPLOADS, CLIPS, PROXIES, REPORTS):
+    os.makedirs(_d, exist_ok=True)
+
+CONFIG_PATH = os.path.join(ROOT, "config.json")
+DEFAULT_CONFIG = {"ffmpeg": "ffmpeg", "adb": "adb", "exiftool": "exiftool",
+                  "baidu_ak": "", "amap_key": "", "lpr_dir": "",
+                  "tgt": "", "web_cookies": {}, "web_phone": "", "web_form": "",
+                  "web_info": {}, "web_history": {}}
+
+
+def load_config():
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            saved = json.load(f)
+    except Exception:
+        saved = {}
+    return {**DEFAULT_CONFIG, **{k: v for k, v in saved.items() if k in DEFAULT_CONFIG}}
+
+
+def save_config():
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(CONFIG, f, ensure_ascii=False, indent=2)
+    os.chmod(CONFIG_PATH, 0o600)  # 里面有凭证，只给自己读
+
+
+CONFIG = load_config()
+set_adb(CONFIG["adb"])
+if CONFIG["baidu_ak"]:
+    set_ak(CONFIG["baidu_ak"])
+set_amap_key(CONFIG["amap_key"])
+if CONFIG["lpr_dir"]:
+    set_lpr_dir(CONFIG["lpr_dir"])
+
+
+def _persist_web_state():
+    st = shweb.export_state()
+    CONFIG["web_cookies"] = st["cookies"] if st else {}
+    CONFIG["web_phone"] = st["phone"] if st else ""
+    CONFIG["web_form"] = st["form_url"] if st else ""
+    CONFIG["web_info"] = st["info"] if st else {}
+    save_config()
+
+
+def _persist_history():
+    CONFIG["web_history"] = shweb.export_history()
+    save_config()
+
+
+shweb.set_persist(_persist_web_state)
+shweb.set_history_persist(_persist_history)
+shweb.import_state({"cookies": CONFIG["web_cookies"], "phone": CONFIG["web_phone"],
+                    "form_url": CONFIG["web_form"], "info": CONFIG["web_info"]})
+shweb.import_history(CONFIG["web_history"])
+
+app = Flask(__name__, static_folder="static", static_url_path="/static")
+app.config["MAX_CONTENT_LENGTH"] = 2 << 30  # 单次上传上限 2GB
+
+# 关键流程（网页登录/提交）单独写一份文件日志，方便排查；[web]/[app] 前缀直接分通道
+_log_file = logging.FileHandler(os.path.join(ROOT, "app.log"), encoding="utf-8")
+_log_file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
+# 提交要等一分钟左右，进度同时打到终端
+_log_term = logging.StreamHandler()
+_log_term.setFormatter(logging.Formatter("%(asctime)s [%(name)s] %(message)s", "%H:%M:%S"))
+for _name in ("app", "web"):
+    _lg = logging.getLogger(_name)
+    _lg.addHandler(_log_file)
+    _lg.addHandler(_log_term)
+    _lg.setLevel(logging.INFO)
+wlog = logging.getLogger("web")  # 网页通道的日志统一挂 web
+alog = logging.getLogger("app")  # App 通道（TGT）的日志
+_ka_lg = logging.getLogger("web.keepalive")  # 保活日志只写文件，不刷终端
+_ka_lg.addHandler(_log_file)
+_ka_lg.propagate = False
+FILES = {}  # id -> path
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".avi", ".mkv", ".webm"}
+
+
+def _rebuild_files():
+    """重启后把上传/片段目录里已有的文件重新挂上，页面不用重新上传。"""
+    for d in (UPLOADS, CLIPS):
+        for n in os.listdir(d):
+            stem, ext = os.path.splitext(n)
+            if ext.lower() not in VIDEO_EXT:
+                continue
+            fid = stem.split("_")[0] if d == UPLOADS else stem
+            p = os.path.join(d, n)
+            if fid not in FILES or "_" not in stem:  # 拼接产物优先于分片
+                FILES[fid] = p
+
+
+@app.before_request
+def local_only():
+    if request.host.split(":")[0].lower() not in ("127.0.0.1", "localhost"):
+        abort(403)  # 防 DNS rebinding
+    if request.path.startswith("/api/") and request.headers.get("X-Requested-With") != "fetch":
+        abort(403)  # 防跨站表单提交
+
+
+@app.after_request
+def nosniff(resp):
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    _log_api(resp)
+    return resp
+
+
+# 每次 /api 调用打一行「[web]/[app] 接口 状态」，一眼看出走的是网页还是 App
+WEB_APIS = {"/api/wlogin/send", "/api/wlogin", "/api/wlogout", "/api/wroads",
+            "/api/whistory", "/api/wsubmit"}
+APP_APIS = {"/api/codes", "/api/submit", "/api/tgt", "/api/devices"}
+
+
+@app.before_request
+def _api_timer():
+    g.api_t0 = time.time()
+
+
+@app.get("/api/stacks")
+def stacks():
+    """卡住时手动看一眼所有线程在哪：curl -H 'X-Requested-With: fetch' /api/stacks"""
+    import sys
+    out = []
+    for tid, frame in sys._current_frames().items():
+        out.append(f"--- thread {tid} ---\n" + "".join(traceback.format_stack(frame)))
+    return jsonify({"ok": True, "stacks": "\n".join(out)})
+
+
+def _log_api(resp):
+    p = request.path
+    if not p.startswith("/api/") or p == "/api/wstatus":  # wstatus 是 60 秒心跳，别刷
+        return
+    ch = "web" if p in WEB_APIS else "app" if p in APP_APIS else ""
+    if not ch:
+        return  # 剪辑/上传/识别等本机接口，两个通道共用，不标
+    q = ("?" + request.query_string.decode()) if request.query_string else ""
+    logging.getLogger(ch).info("%s%s -> %d（%.1fs）", p, q, resp.status_code,
+                               time.time() - getattr(g, "api_t0", time.time()))
+
+
+@app.errorhandler(413)
+def too_large(e):
+    return jsonify({"ok": False, "error": "上传文件超过 2GB"}), 413
+
+
+def run_ffmpeg(args, timeout=600):
+    return subprocess.run([CONFIG["ffmpeg"], "-y", *args], capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def _probe(path):
+    """返回 (视频编码, 音频编码, 时长秒)；探测失败返回空串和 0。"""
+    r = subprocess.run([CONFIG["ffmpeg"], "-hide_banner", "-i", path],
+                       capture_output=True, text=True, timeout=30)
+    v = re.search(r"Video:\s*([a-zA-Z0-9_]+)", r.stderr)
+    a = re.search(r"Audio:\s*([a-zA-Z0-9_]+)", r.stderr)
+    d = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", r.stderr)
+    dur = (int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3))
+           if d else 0.0)
+    return (v.group(1).lower() if v else "",
+            a.group(1).lower() if a else "", dur)
+
+
+def _browser_ok(v, a, path):
+    return (v == "h264" and os.path.splitext(path)[1].lower() in (".mp4", ".m4v")
+            and a in ("", "aac", "mp3"))
+
+
+def _iso6709_coord(s):
+    sign = -1 if s[0] == "-" else 1
+    num = s[1:]
+    ip, _, fp = num.partition(".")
+    deg = 3 if len(ip) % 2 else 2  # 纬度 2 位、经度 3 位
+    rest = ip[deg:]
+    if not rest:
+        val = float(num)
+    elif len(rest) == 2:
+        val = int(ip[:deg]) + float(rest + ("." + fp if fp else "")) / 60
+    else:
+        val = (int(ip[:deg]) + int(rest[:2]) / 60
+               + float(rest[2:] + ("." + fp if fp else "")) / 3600)
+    return sign * val
+
+
+def _iso6709(s):
+    m = re.match(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)", s or "")
+    return (_iso6709_coord(m.group(1)), _iso6709_coord(m.group(2))) if m else None
+
+
+def _freegps(path):
+    """Novatek 记录仪把 GPS 存在 mdat 的 freeGPS 块里，exiftool 不解析。"""
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            i = m.find(b"freeGPS ")
+            while i >= 4:
+                # shortcut: G600V2 布局（纬度 +56、经度 +60），换其他记录仪型号需调整
+                if i + 64 <= len(m) and m[i - 4:i] == b"\x00\x00\x40\x00":
+                    lat, lng = struct.unpack("<ff", m[i + 56:i + 64])
+                    if -90 <= lat <= 90 and -180 <= lng <= 180 and (lat or lng):
+                        return {"lat": lat, "lng": lng}
+                i = m.find(b"freeGPS ", i + 1)
+    except (OSError, ValueError, struct.error):
+        pass
+    return None
+
+
+def _exiftool_gps(path):
+    """用 exiftool 读视频 GPS（WGS84）；没装或没有就返回 None。"""
+    try:
+        r = subprocess.run(
+            [CONFIG.get("exiftool") or "exiftool", "-j", "-n",
+             "-GPSLatitude", "-GPSLongitude", "-GPSLatitudeRef", "-GPSLongitudeRef",
+             "-GPSCoordinates", "-QuickTime:GPSCoordinates", path],
+            capture_output=True, text=True, timeout=30)
+        d = (json.loads(r.stdout or "[]") or [{}])[0]
+    except Exception:
+        return _freegps(path)
+    try:
+        lat, lng = float(d["GPSLatitude"]), float(d["GPSLongitude"])
+        if str(d.get("GPSLatitudeRef", "N")).startswith("S"):
+            lat = -abs(lat)
+        if str(d.get("GPSLongitudeRef", "E")).startswith("W"):
+            lng = -abs(lng)
+        return {"lat": lat, "lng": lng}
+    except (KeyError, ValueError, TypeError):
+        pass
+    q = d.get("GPSCoordinates") or d.get("QuickTime:GPSCoordinates")
+    if q:
+        c = _iso6709(q)
+        if c:
+            return {"lat": c[0], "lng": c[1]}
+        m = re.match(r"([+-]?\d+(?:\.\d+)?)[,\s]+([+-]?\d+(?:\.\d+)?)", str(q))
+        if m:
+            return {"lat": float(m.group(1)), "lng": float(m.group(2))}
+    return _freegps(path)
+
+
+TOOLS = {
+    "ffmpeg": {"args": ["-version"], "brew": "ffmpeg",
+               "winget": "Gyan.FFmpeg", "apt": "ffmpeg"},
+    "adb": {"args": ["version"], "brew": "android-platform-tools",
+            "winget": "Google.PlatformTools", "apt": "adb"},
+    "exiftool": {"args": ["-ver"], "brew": "exiftool",
+                 "winget": "OliverBetz.ExifTool", "apt": "libimage-exiftool-perl"},
+}
+
+
+def _walk_exe(base, exe, depth=5):
+    base = os.path.abspath(base)
+    for root, dirs, files in os.walk(base):
+        if root[len(base):].count(os.sep) >= depth:
+            dirs[:] = []
+            continue
+        if exe in files:
+            return os.path.join(root, exe)
+    return ""
+
+
+def _winget_find(name, exe):
+    base = os.path.join(os.environ.get("LOCALAPPDATA", ""),
+                        "Microsoft", "WinGet", "Packages")
+    if not os.path.isdir(base):
+        return ""
+    for entry in os.listdir(base):
+        low = entry.lower()
+        if name not in low and not (name == "adb" and "platformtools" in low):
+            continue
+        p = _walk_exe(os.path.join(base, entry), exe)
+        if p:
+            return p
+    return ""
+
+
+def _find_tool(name):
+    """返回可用的工具路径，找不到返回空串。"""
+    cands = [CONFIG.get(name) or name]
+    w = shutil.which(CONFIG.get(name) or name)
+    if w:
+        cands.append(w)
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA", "")
+        pf = os.environ.get("ProgramFiles", "")
+        if name == "adb":
+            cands.append(os.path.join(local, "Android", "Sdk", "platform-tools", "adb.exe"))
+        elif name == "exiftool":
+            cands += [os.path.join(local, "Programs", "ExifTool", "exiftool.exe"),
+                      os.path.join(pf, "ExifTool", "exiftool.exe")]
+        p = _winget_find(name, name + ".exe")  # winget 的 zip 包不一定进 PATH
+        if p:
+            cands.append(p)
+    else:
+        cands += [f"/opt/homebrew/bin/{name}", f"/usr/local/bin/{name}",
+                  f"/usr/bin/{name}"]
+        if name == "adb":
+            cands.append(os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"))
+    for c in cands:
+        if c and os.path.exists(c):
+            return c
+    return ""
+
+
+def _check_tool(name):
+    exe = _find_tool(name)
+    if not exe:
+        return {"ok": False, "path": "", "version": ""}
+    try:
+        r = subprocess.run([exe, *TOOLS[name]["args"]], capture_output=True,
+                           text=True, timeout=15)
+        out = (r.stdout or r.stderr).strip()
+        return {"ok": r.returncode == 0, "path": exe,
+                "version": out.splitlines()[0] if out else ""}
+    except Exception:
+        return {"ok": False, "path": exe, "version": ""}
+
+
+@app.get("/api/check_tools")
+def check_tools():
+    return jsonify({"ok": True, "tools": {n: _check_tool(n) for n in TOOLS}})
+
+
+def _brew():
+    return shutil.which("brew") or next(
+        (p for p in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew")
+         if os.path.exists(p)), "")
+
+
+def _winget():
+    return shutil.which("winget") or next(
+        (p for p in [os.path.join(os.environ.get("LOCALAPPDATA", ""),
+                                  "Microsoft", "WindowsApps", "winget.exe")]
+         if os.path.exists(p)), "")
+
+
+@app.post("/api/install_tool")
+def install_tool():
+    """尝试用系统包管理器安装 ffmpeg/adb/exiftool；失败就返回手动说明。"""
+    name = (request.get_json(force=True) or {}).get("tool")
+    if name not in TOOLS:
+        return fail("未知工具")
+    cur = _check_tool(name)
+    if cur["ok"]:
+        return jsonify({"ok": True, "path": cur["path"], "output": "已安装"})
+    spec = TOOLS[name]
+    if sys.platform == "darwin":
+        brew = _brew()
+        if not brew:
+            return fail(f"没有找到 Homebrew，请手动安装：brew install {spec['brew']}")
+        cmd = [brew, "install", spec["brew"]]
+        manual = f"brew install {spec['brew']}"
+    elif sys.platform == "win32":
+        winget = _winget()
+        if not winget:
+            return fail(f"没有找到 winget，请手动安装：winget install --id {spec['winget']} -e")
+        cmd = [winget, "install", "--id", spec["winget"], "-e",
+               "--scope", "user", "--silent",
+               "--accept-package-agreements", "--accept-source-agreements"]
+        manual = f"winget install --id {spec['winget']} -e"
+    else:
+        return fail(f"Linux 请手动安装：sudo apt install {spec['apt']}")
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return fail("安装超时，请手动安装：" + manual)
+    out = (r.stdout + r.stderr)[-2000:]
+    path = _find_tool(name)
+    if not path:
+        return fail(f"自动安装失败，请手动安装：{manual}\n{out}")
+    CONFIG[name] = path
+    if name == "adb":
+        set_adb(path)
+    save_config()
+    return jsonify({"ok": True, "path": path, "output": out})
+
+
+def _make_proxy(fid, src, playable):
+    """H.265/HEVC 等浏览器放不了的编码，转一份 720p H.264 预览代理。"""
+    if playable:
+        return
+    out = os.path.join(PROXIES, fid + ".mp4")
+    if os.path.exists(out):
+        return
+    try:
+        r = run_ffmpeg(["-i", src, "-vf", "scale=-2:min(720\\,ih)",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30",
+                        "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out],
+                       timeout=1800)
+    except subprocess.TimeoutExpired:
+        if os.path.exists(out):
+            os.remove(out)
+        raise RuntimeError("预览转码超时")
+    if r.returncode != 0:
+        if os.path.exists(out):
+            os.remove(out)
+        raise RuntimeError("预览转码失败：" + r.stderr[-500:])
+    if fid not in FILES:  # 转码期间文件被删了
+        os.remove(out)
+
+
+def drop(fid):
+    p = FILES.pop(fid, None)
+    if p and os.path.exists(p):
+        os.remove(p)
+    px = os.path.join(PROXIES, fid + ".mp4")
+    if os.path.exists(px):
+        os.remove(px)
+
+
+def prune():
+    """删掉 24 小时前的上传/片段，避免磁盘越堆越多。
+
+    不能只看 FILES：刷新页面后旧文件不再被前端引用，但仍留在 FILES 里，
+    所以按文件年龄删，并把对应的内存映射一起清掉。
+    """
+    cutoff = time.time() - 24 * 3600
+    dead = set()
+    for d in (UPLOADS, CLIPS, PROXIES):
+        for n in os.listdir(d):
+            p = os.path.join(d, n)
+            if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
+                os.remove(p)
+                dead.add(p)
+    for fid in [f for f, p in FILES.items() if p in dead]:
+        drop(fid)
+
+
+_rebuild_files()
+prune()  # 启动时顺手清掉过期的上传/片段
+
+
+def fail(msg, code=200, **extra):
+    return jsonify({"ok": False, "error": str(msg), **extra}), code
+
+
+def _tgt_expired(e):
+    s = str(e)
+    return any(k in s for k in ("登录", "失效", "过期", "未登录", "token", "TGT",
+                                "CASTGC", "认证", "授权", "401", "403"))
+
+
+@app.get("/")
+def index():
+    resp = send_from_directory("static", "index.html")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.post("/api/upload")
+def upload():
+    files = request.files.getlist("file")
+    if not files:
+        return fail("没有文件")
+    prune()
+    fid = uuid.uuid4().hex
+    paths = []
+    for i, f in enumerate(files):
+        ext = os.path.splitext(f.filename)[1].lower()
+        p = os.path.join(UPLOADS, f"{fid}_{i}{ext if ext in VIDEO_EXT else '.mp4'}")
+        f.save(p)
+        paths.append(p)
+    # 拼接会丢掉记录仪的 gps atom，所以从原始分片里读，而不是读 out
+    gps = next((g for p in paths if (g := _exiftool_gps(p))), None)
+    if len(paths) == 1:
+        out = paths[0]
+    else:
+        lst = os.path.join(UPLOADS, f"{fid}.txt")
+        with open(lst, "w", encoding="utf-8") as fh:
+            for p in paths:
+                fh.write(f"file '{p}'\n")
+        out = os.path.join(UPLOADS, f"{fid}.mp4")
+        timed_out = False
+        try:
+            r = run_ffmpeg(["-f", "concat", "-safe", "0", "-i", lst,
+                            "-c", "copy", out])
+            if r.returncode != 0:
+                r = run_ffmpeg(["-f", "concat", "-safe", "0", "-i", lst,
+                                "-c:v", "libx264", "-preset", "veryfast",
+                                "-c:a", "aac", out])
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            os.remove(lst)
+        if timed_out or r.returncode != 0:
+            for p in paths:
+                os.remove(p)
+            if os.path.exists(out):
+                os.remove(out)
+            return fail("拼接超时" if timed_out else r.stderr[-800:])
+        for p in paths:
+            os.remove(p)
+    FILES[fid] = out
+    v, a, dur = _probe(out)
+    playable = _browser_ok(v, a, out)
+    direct_ok = (playable and 5 <= dur <= 20
+                 and os.path.getsize(out) <= 70 * 1024 * 1024)
+    return jsonify({"ok": True, "id": fid, "url": f"/media/{fid}",
+                    "names": [f.filename for f in files],
+                    "direct_ok": direct_ok, "duration": dur,
+                    "gps": gps})
+
+
+@app.delete("/api/upload/<fid>")
+def upload_delete(fid):
+    drop(fid)
+    return jsonify({"ok": True})
+
+
+@app.get("/media/<fid>")
+def media(fid):
+    path = FILES.get(fid)
+    if not path or not os.path.exists(path):
+        abort(404)
+    return send_file(path, conditional=True)
+
+
+@app.post("/api/proxy/<fid>")
+def make_proxy(fid):
+    """浏览器放不了原片时，按需转一份 H.264 预览代理。"""
+    src = FILES.get(fid)
+    if not src:
+        return fail("原视频不存在")
+    v, a, _ = _probe(src)
+    if _browser_ok(v, a, src):
+        return jsonify({"ok": True, "url": f"/media/{fid}"})
+    try:
+        _make_proxy(fid, src, False)
+    except Exception as e:
+        return fail(e)
+    return jsonify({"ok": True, "url": f"/proxy/{fid}"})
+
+
+@app.get("/proxy/<fid>")
+def proxy(fid):
+    path = os.path.join(PROXIES, fid + ".mp4")
+    if not os.path.exists(path):
+        abort(404)
+    return send_file(path, conditional=True)
+
+
+@app.post("/api/clip")
+def clip():
+    d = request.get_json(force=True)
+    src = FILES.get(d.get("id"))
+    if not src:
+        return fail("原视频不存在")
+    try:
+        start, end = float(d["start"]), float(d["end"])
+    except (KeyError, ValueError):
+        return fail("起止时间无效")
+    if end <= start:
+        return fail("终点必须大于起点")
+    if not 5 <= end - start <= 20:
+        return fail("片段时长需在 5~20 秒之间")
+    dur = end - start
+    cid = uuid.uuid4().hex
+    out = os.path.join(CLIPS, cid + ".mp4")
+    # 按画质编码（CRF 23）：4K 实测 6 秒约 20MB，和原片肉眼无差别；固定按 70MB 反推码率会到原片的 2.5 倍。
+    # 官方要求单文件 ≤70MB，反推出的码率只当上限，保证极端画面也不超
+    limit = 70 * 1024 * 1024
+    kbps = max(500, int(limit * 8 * 0.9 / dur / 1000))
+    try:
+        r = run_ffmpeg(["-ss", f"{start:.3f}", "-i", src,
+                        "-t", f"{dur:.3f}", "-c:v", "libx264",
+                        "-preset", "veryfast", "-crf", "23",
+                        "-maxrate", f"{kbps}k",
+                        "-bufsize", f"{kbps * 2}k",
+                        "-c:a", "aac", "-b:a", "96k",
+                        "-movflags", "+faststart", out])
+    except subprocess.TimeoutExpired:
+        return fail("剪辑超时")
+    if r.returncode != 0:
+        if os.path.exists(out):
+            os.remove(out)
+        return fail(r.stderr[-800:])
+    if os.path.getsize(out) > limit:
+        os.remove(out)
+        return fail("片段压出来超过 70MB，请缩短时长或改用更低的画质")
+    FILES[cid] = out
+    return jsonify({"ok": True, "id": cid, "url": f"/media/{cid}",
+                    "size": os.path.getsize(out)})
+
+
+@app.post("/api/clip/use")
+def clip_use():
+    """用户已经剪好最终版：直接拿整个视频当片段，不重编码。"""
+    src = FILES.get(request.get_json(force=True).get("id"))
+    if not src:
+        return fail("原视频不存在")
+    v, a, dur = _probe(src)
+    if not _browser_ok(v, a, src):
+        return fail("这个视频不是 H.264，请用「生成片段」")
+    if not 5 <= dur <= 20:
+        return fail("视频时长需在 5~20 秒之间")
+    if os.path.getsize(src) > 70 * 1024 * 1024:
+        return fail("视频超过 70MB，请用「生成片段」压缩")
+    cid = uuid.uuid4().hex
+    out = os.path.join(CLIPS, cid + ".mp4")
+    try:
+        os.link(src, out)  # 硬链接，不占额外空间
+    except OSError:
+        shutil.copyfile(src, out)
+    FILES[cid] = out
+    return jsonify({"ok": True, "id": cid, "url": f"/media/{cid}",
+                    "size": os.path.getsize(out), "duration": dur})
+
+
+@app.delete("/api/clip/<cid>")
+def clip_delete(cid):
+    drop(cid)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/probe")
+def probe():
+    """黄线那一刻的画面：检出候选车辆（不需要先生成片段）。"""
+    d = request.get_json(force=True)
+    path = FILES.get(d.get("file_id"))
+    if not path:
+        return fail("请先上传视频")
+    try:
+        return jsonify({"ok": True, **probe_vehicles(path, float(d.get("t") or 0))})
+    except Exception as e:
+        return fail(e)
+
+
+@app.post("/api/plate_box")
+def plate_box():
+    d = request.get_json(force=True)
+    path = FILES.get(d.get("file_id"))
+    if not path:
+        return fail("请先上传视频")
+    try:
+        box = [int(v) for v in d["box"]]
+        t = float(d.get("t") or 0)
+        raw = []
+        cands = read_plate_at(path, box, t, raw_out=raw)
+        resp = {"ok": True, "candidates": cands}
+        if not cands:  # 读不出来就把车裁图给用户照着输，并带上 OCR 读到的片段
+            resp["crop"] = crop_box(path, box, t)
+            resp["raw"] = [x for x in dict.fromkeys(raw) if len(x) >= 4][:5]
+        return jsonify(resp)
+    except Exception as e:
+        return fail(e)
+
+
+@app.post("/api/time")
+def time_ocr():
+    d = request.get_json(force=True)
+    path = FILES.get(d.get("clip_id"))
+    if not path:
+        return fail("请先生成片段")
+    try:
+        return jsonify({"ok": True, **read_time(path, float(d.get("offset") or 0))})
+    except Exception as e:
+        return fail(e)
+
+
+@app.get("/api/config")
+def get_config():
+    info = {"ok": True, **{k: v for k, v in CONFIG.items() if k != "web_cookies"},
+            "web_logged_in": shweb.status()["logged_in"]}
+    try:
+        r = subprocess.run([CONFIG["ffmpeg"], "-version"], capture_output=True,
+                           text=True, timeout=10)
+        info["ffmpeg_ok"] = r.returncode == 0
+        info["ffmpeg_version"] = (r.stdout or r.stderr).splitlines()[0] if info["ffmpeg_ok"] else ""
+    except Exception:
+        info["ffmpeg_ok"], info["ffmpeg_version"] = False, ""
+    info["lpr_ok"] = _lpr_available()
+    return jsonify(info)
+
+
+@app.post("/api/config")
+def set_config():
+    d = request.get_json(force=True)
+    for k in DEFAULT_CONFIG:
+        if k in d and k not in ("web_cookies", "web_phone", "web_info"):
+            CONFIG[k] = str(d[k] or "").strip()
+    if not CONFIG["ffmpeg"]:
+        CONFIG["ffmpeg"] = DEFAULT_CONFIG["ffmpeg"]
+    if not CONFIG["adb"]:
+        CONFIG["adb"] = DEFAULT_CONFIG["adb"]
+    save_config()
+    set_adb(CONFIG["adb"])
+    set_ak(CONFIG["baidu_ak"])
+    set_amap_key(CONFIG["amap_key"])
+    set_lpr_dir(CONFIG["lpr_dir"])
+    return get_config()
+
+
+@app.get("/api/devices")
+def devices():
+    try:
+        return jsonify({"ok": True, "devices": list_devices()})
+    except Exception as e:
+        return fail(e)
+
+
+@app.get("/api/tgt")
+def tgt():
+    try:
+        serial = request.args.get("serial", "").strip()
+        if not serial:
+            devs = list_devices()
+            if not devs:
+                raise RuntimeError("没有检测到 adb 设备")
+            serial = devs[0]["serial"]
+        t = pull_tgt(serial)
+        if t:  # 读一次就存下来，下次不用再连 adb
+            CONFIG["tgt"] = t
+            save_config()
+        return jsonify({"ok": True, "tgt": t})
+    except Exception as e:
+        return fail(e)
+
+
+@app.post("/api/codes")
+def codes():
+    try:
+        tgt = request.get_json(force=True).get("tgt") or CONFIG["tgt"]
+        if not tgt:
+            raise RuntimeError("缺少 TGT：请先在设置里填写或从设备读取")
+        pub, exp = keygen()
+        data = api(tgt, pub, exp, "/policeItem/report/reportCode")
+        app.logger.info("codes: POST apps.eshimin.com /policeItem/report/reportCode 违法%d条",
+                        len(data.get("wfxw", [])))
+        return jsonify({"ok": True, "items": data.get("wfxw", []),
+                        "sfjc": data.get("sfjc", [])})
+    except Exception as e:
+        return fail(e, expired=_tgt_expired(e))
+
+
+@app.get("/api/address")
+def address():
+    try:
+        lng, lat = float(request.args["lng"]), float(request.args["lat"])
+        if request.args.get("coord") == "wgs84":
+            lng, lat = convert(lng, lat, 1, 3)  # WGS84 -> GCJ02
+        try:  # 官方提交会拿 roadlist 去交警道路库校验，所以优先用路名控件的道路
+            roads = police_candidates(lng, lat)
+        except Exception as e:
+            app.logger.warning("police roads failed: %s", e)
+            warn = f"没连上交警路名控件，地址可能过不了提交校验：{e}"
+        else:
+            if not roads:
+                return fail("当前位置无道路，请重新选择位置（交警道路库里没有这个点）")
+            return jsonify({"ok": True, "address": roads[0]["address"], "candidates": roads,
+                            "lng": lng, "lat": lat})
+        if CONFIG["amap_key"]:  # 百度只给地面道路，高德的 roads 里有高架/快速路
+            cands = amap_candidates(lng, lat)
+            road = ""
+        else:
+            blng, blat = convert(lng, lat, 3, 5)
+            road = nearby_address(blng, blat)
+            cands = [f"{road} {c}" if road and road not in c else c
+                     for c in nearby_candidates(blng, blat)]
+        return jsonify({"ok": True, "address": cands[0] if cands else road,
+                        "candidates": [{"address": c} for c in cands], "warn": warn,
+                        "lng": lng, "lat": lat})
+    except Exception as e:
+        return fail(e)
+
+
+@app.get("/api/search")
+def search():
+    try:
+        name, addr, lng, lat = place(request.args["q"])
+        glng, glat = convert(lng, lat, 5, 3)
+        label = " ".join(dict.fromkeys(x for x in (addr, name) if x))
+        return jsonify({"ok": True, "address": label,
+                        "candidates": [label],
+                        "lng": glng, "lat": glat, "bd_lng": lng, "bd_lat": lat})
+    except Exception as e:
+        return fail(e)
+
+
+def _upload_progress(ch, t0):
+    nxt = [20]  # 每过 20% 打一行；分片是多线程回调，偶尔多打一行无所谓
+
+    def progress(done, total):
+        pct = done * 100 // max(total, 1)
+        if pct >= nxt[0]:
+            nxt[0] = pct // 20 * 20 + 20
+            logging.getLogger(ch).info(
+                "腾讯云 VOD 上传 %d%%（%.1f/%.1f MB，%.0fs）",
+                pct, done / 1e6, total / 1e6, time.time() - t0)
+    return progress
+
+
+@app.post("/api/submit")
+def submit():
+    d = request.get_json(force=True)
+    clip_path = FILES.get(d.get("clip_id"))
+    if not clip_path:
+        return fail("请先生成片段")
+    try:
+        tgt = d.get("tgt") or CONFIG["tgt"]
+        if not tgt:
+            raise RuntimeError("缺少 TGT：请先在设置里填写或从设备读取")
+        log = app.logger
+        t0 = time.time()
+        log.info("[1/5] POST /policeItem/report/getSignature… %s %s",
+                 d.get("plate"), d.get("address"))
+        pub, exp = keygen()
+        sig = api(tgt, pub, exp, "/policeItem/report/getSignature")
+        size = os.path.getsize(clip_path)
+        log.info("[2/5] 腾讯云 VOD 上传视频 %.1f MB…", size / 1e6)
+        file_id, video_url = upload_video(clip_path, sig["signature"],
+                                          progress=_upload_progress("app", t0))
+        log.info("[3/5] 视频上传完成 fileId=%s（%.0fs）", file_id, time.time() - t0)
+        lng, lat = d.get("lng", ""), d.get("lat", "")
+        road = d.get("roadlist") or json.dumps(
+            {"GaoDeMiaoShu": d["address"], "GaoDeX": lng, "GaoDeY": lat},
+            ensure_ascii=False)
+        if '"ROADLIST"' in road:  # 官方控件确认地点时会记一笔日志，照做；失败不影响提交
+            log.info("[4/5] POST lmkj /Service/Log.ashx 登记路名控件日志…")
+            try:
+                lmkj_post("/Service/Log.ashx", urllib.parse.urlencode(
+                    {"x": lng, "y": lat, "r": road, "apitype": "1"}),
+                    "application/x-www-form-urlencoded; charset=UTF-8")
+            except Exception as e:
+                app.logger.warning("lmkj log failed: %s", e)
+        payload = {
+            "hphm": d["plate"], "hpys": d["color"], "wfsj": d["time"],
+            "wfxw": d["wfxw"], "bz": d.get("notes", ""),
+            "gps": f"{lng},{lat}" if lng and lat else "",
+            "wfdd": d["address"], "roadlist": road,
+            "videoId": file_id, "videoURL": video_url,
+            "signature": sig["signature"], "currentTimeStamp": sig["currentTimeStamp"],
+            "expireTime": sig["expireTime"], "random": sig["random"],
+        }
+        log.info("[5/5] POST /policeItem/report/do 提交举报…")
+        result = api(tgt, pub, exp, "/policeItem/report/do",
+                     json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        log.info("提交成功（共 %.0fs）：%s", time.time() - t0,
+                 json.dumps(result, ensure_ascii=False))
+        _archive(clip_path, d, "app", result)
+        return jsonify({"ok": True, "result": result})
+    except Exception as e:
+        app.logger.exception("submit failed: wfdd=%s gps=%s,%s", d.get("address"),
+                             d.get("lng"), d.get("lat"))
+        return fail(e, expired=_tgt_expired(e))
+
+
+def _archive(clip_path, d, channel, result):
+    """提交成功后存档：视频硬链接（不多占空间，原片段被清理也还在）+ 举报信息。身份证号、姓名不存。
+
+    举报已经提交成功了，存档出错只记日志，不能让前端以为失败而重复提交。
+    """
+    try:
+        folder = os.path.join(REPORTS, time.strftime("%Y%m%d-%H%M%S_") + uuid.uuid4().hex[:6])
+        os.makedirs(folder)
+        dst = os.path.join(folder, "clip.mp4")
+        try:
+            os.link(clip_path, dst)
+        except OSError:  # 跨磁盘等情况建不了硬链接
+            shutil.copy2(clip_path, dst)
+        info = {k: d.get(k, "") for k in ("time", "address", "wfxw", "plate", "color", "notes",
+                                          "lng", "lat")}
+        info.update(channel=channel, submitted=time.strftime("%Y-%m-%d %H:%M:%S"),
+                    result=result)
+        with open(os.path.join(folder, "report.json"), "w", encoding="utf-8") as f:
+            json.dump(info, f, ensure_ascii=False, indent=2)
+    except Exception:
+        app.logger.exception("archive failed")
+
+
+def _report_dir(rid):
+    if rid not in os.listdir(REPORTS):  # 只认已有的目录名，防路径穿越
+        abort(404)
+    return os.path.join(REPORTS, rid)
+
+
+@app.get("/api/reports")
+def reports():
+    official = list(shweb.export_history().values())  # 网页通道查过的官方记录，用来对上审核状态
+    items, inodes = [], {}
+    for rid in sorted(os.listdir(REPORTS), reverse=True):
+        folder = os.path.join(REPORTS, rid)
+        try:
+            with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            continue
+        size = 0
+        for n in os.listdir(folder):
+            st = os.stat(os.path.join(folder, n))
+            size += st.st_size
+            inodes[(st.st_dev, st.st_ino)] = st.st_size  # 同一片段换理由再报是硬链接，总量只算一次
+        t = str(info.get("time", ""))[:16]
+        hit = next((o for o in official if o.get("wfxw") == info.get("wfxw")
+                    and str(o.get("time", ""))[:16] == t), {})
+        items.append({**info, "id": rid, "size": size,
+                      "has_video": os.path.exists(os.path.join(folder, "clip.mp4")),
+                      "status": hit.get("status", ""), "review": hit.get("result", "")})
+    return jsonify({"ok": True, "items": items, "total_size": sum(inodes.values())})
+
+
+@app.get("/archive/<rid>.mp4")
+def archive_video(rid):
+    p = os.path.join(_report_dir(rid), "clip.mp4")
+    if not os.path.exists(p):
+        abort(404)
+    return send_file(p, conditional=True)
+
+
+@app.delete("/api/reports/<rid>")
+def report_delete(rid):
+    folder = _report_dir(rid)
+    if request.args.get("video"):  # 只删视频腾空间，保留举报信息
+        p = os.path.join(folder, "clip.mp4")
+        if os.path.exists(p):
+            os.remove(p)
+    else:
+        shutil.rmtree(folder)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/wlogin/send")
+def wlogin_send():
+    try:
+        d = request.get_json(force=True) or {}
+        shweb.send_code(str(d.get("phone", "")).strip())
+        return jsonify({"ok": True})
+    except Exception as e:
+        wlog.exception("wlogin POST /jb/sendMsg failed")
+        return fail(e)
+
+
+@app.post("/api/wlogin")
+def wlogin():
+    try:
+        d = request.get_json(force=True) or {}
+        j = shweb.login(str(d.get("phone", "")).strip(), str(d.get("code", "")).strip())
+        return jsonify({"ok": True, **j})
+    except Exception as e:
+        wlog.exception("wlogin POST /jb/jy failed")
+        return fail(e)
+
+
+@app.get("/api/wstatus")
+def wstatus():
+    return jsonify({"ok": True, **shweb.status()})
+
+
+@app.post("/api/wlogout")
+def wlogout():
+    shweb.logout()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/wroads")
+def wroads():
+    try:
+        return jsonify({"ok": True, "roads": shweb.roads(request.args.get("q", ""),
+                                                        request.args.get("xzqh", ""))})
+    except Exception as e:
+        wlog.exception("wroads POST /jb/query failed")
+        return fail(e)
+
+
+@app.get("/api/whistory")
+def whistory():
+    try:
+        return jsonify({"ok": True, **shweb.history(
+            request.args.get("page", 1),
+            request.args.get("start", ""), request.args.get("end", ""))})
+    except Exception as e:
+        wlog.exception("whistory POST /jb/spjbDetailquery failed")
+        return fail(e)
+
+
+@app.get("/api/ahistory")
+def ahistory():
+    """App 通道的举报历史：lsjbcx 一次 20 条、按 pageno 翻页，按 tab 分开查。"""
+    tgt = request.args.get("tgt") or CONFIG["tgt"]
+    if not tgt:
+        return fail("缺少 TGT：请先在设置里填写或从设备读取")
+    tab = request.args.get("tab", "已采纳")
+    if tab not in HISTORY_TABS:
+        return fail("tab 只能是：" + "、".join(HISTORY_TABS))
+    try:
+        d = history_list(tgt, HISTORY_TABS[tab], request.args.get("page", 1),
+                         request.args.get("size", 20))
+        return jsonify({"ok": True, **d})
+    except Exception as e:
+        alog.exception("ahistory lsjbcx failed")
+        return fail(e, expired=_tgt_expired(e))
+
+
+@app.get("/api/astat")
+def astat():
+    """App 通道的举报统计：lx=1 按举报、lx=2 按审核。"""
+    tgt = request.args.get("tgt") or CONFIG["tgt"]
+    if not tgt:
+        return fail("缺少 TGT：请先在设置里填写或从设备读取")
+    try:
+        d = history_stat(tgt, request.args.get("start", ""), request.args.get("end", ""),
+                         request.args.get("lx", "1"))
+        return jsonify({"ok": True, **d})
+    except Exception as e:
+        alog.exception("astat report/history failed")
+        return fail(e, expired=_tgt_expired(e))
+
+
+@app.post("/api/wsubmit")
+def wsubmit():
+    d = request.get_json(force=True) or {}
+    path = FILES.get(d.get("clip_id"))
+    if not path:
+        return fail("请先生成片段")
+    try:
+        msg = shweb.submit(path, idno=d.get("idno", ""), name=d.get("name", ""),
+                           when=d.get("time", ""), address=d.get("address", ""),
+                           wfxw=d.get("wfxw", ""), color=d.get("color", ""),
+                           plate=d.get("plate", ""), jz_plate=d.get("jz_plate", ""),
+                           notes=d.get("notes", ""),
+                           progress=_upload_progress("web", time.time()))
+        _archive(path, d, "web", msg)
+        return jsonify({"ok": True, "result": msg})
+    except Exception as e:
+        wlog.exception("wsubmit failed")
+        return fail(e)
+
+
+if __name__ == "__main__":
+    import threading
+    from vision import warmup
+
+    idle_min = int(os.environ.get("SHJJ_IDLE_EXIT_MIN", "30"))
+
+    def idle_watchdog():
+        """页面关闭后 N 分钟没有任何 wstatus 心跳，就退出进程。"""
+        while True:
+            time.sleep(30)
+            idle = shweb.idle_seconds()
+            if idle is not None and idle > idle_min * 60:
+                app.logger.info("page idle for %ds, exiting", int(idle))
+                os._exit(0)
+
+    threading.Thread(target=warmup, daemon=True).start()  # 后台预热模型，第一次点黄线不卡
+    threading.Thread(target=idle_watchdog, daemon=True).start()
+    app.run(host="127.0.0.1", port=int(os.environ.get("SHJJ_PORT", "8000")),
+            threaded=True)
