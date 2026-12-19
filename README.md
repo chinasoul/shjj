@@ -6,6 +6,9 @@
 ## 需要什么
 
 - Python 3.10+
+- Windows 还需要 Microsoft Visual C++ 2015-2022 运行库（torch 依赖 msvcp140.dll）：
+  `winget install Microsoft.VCRedist.2015+.x64`，或从
+  <https://aka.ms/vs/17/release/vc_redist.x64.exe> 下载安装。
 - ffmpeg（剪辑视频用）：`brew install ffmpeg` / `winget install ffmpeg`，或从
   <https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases> 下载 Windows 版，解压后把
   `ffmpeg.exe` 所在目录加进 PATH（也可以在网页「设置」里填完整路径）。

@@ -101,6 +101,10 @@ for _name in ("app", "web"):
     _lg.addHandler(_log_file)
     _lg.addHandler(_log_term)
     _lg.setLevel(logging.INFO)
+# app.logger 的名字是 __main__，不挂 handler 的话 app.logger.* 和未捕获异常都进不了 app.log
+app.logger.addHandler(_log_file)
+app.logger.addHandler(_log_term)
+app.logger.setLevel(logging.INFO)
 wlog = logging.getLogger("web")  # 网页通道的日志统一挂 web
 alog = logging.getLogger("app")  # App 通道（TGT）的日志
 _ka_lg = logging.getLogger("web.keepalive")  # 保活日志只写文件，不刷终端
@@ -461,6 +465,9 @@ prune()  # 启动时顺手清掉过期的上传/片段
 
 
 def fail(msg, code=200, **extra):
+    # 接口里 except 后 return fail(e) 的地方很多，统一在这里留一份带堆栈的日志
+    if isinstance(msg, BaseException):
+        logging.getLogger("app").exception("api failed: %s", msg)
     return jsonify({"ok": False, "error": str(msg), **extra}), code
 
 
@@ -1071,6 +1078,7 @@ if __name__ == "__main__":
                 os._exit(0)
 
     threading.Thread(target=warmup, daemon=True).start()  # 后台预热模型，第一次点黄线不卡
+    alog.info("start %s python %s", sys.platform, sys.version.split()[0])
     threading.Thread(target=idle_watchdog, daemon=True).start()
     app.run(host="127.0.0.1", port=int(os.environ.get("SHJJ_PORT", "8000")),
             threaded=True)

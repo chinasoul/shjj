@@ -4,7 +4,9 @@ YOLO(n) + ByteTrack 给每辆车稳定 track_id；RapidOCR（PP-OCRv4 onnx）读
 所有结果都只是候选，必须由用户确认。
 """
 import base64
+import logging
 import re
+import sys
 import threading
 import unicodedata
 
@@ -22,10 +24,38 @@ _OCR_LOCK = threading.Lock()
 _LPR_LOCK = threading.Lock()
 
 
-def _device():
+_TORCH_ERR = None
+
+
+def _torch():
+    """只 import 一次 torch；失败就把原始错误留住。
+
+    torch 只允许初始化一次：第一次 import 失败后，再 import 只会报
+    “can only be initialized once per process”，把真正的错误（Windows 上常见是
+    缺 VC++ 运行库导致 DLL 加载失败）盖掉。
+    """
+    global _TORCH_ERR
+    if _TORCH_ERR is not None:
+        raise _TORCH_ERR
     try:
         import torch
-        return "mps" if torch.backends.mps.is_available() else "cpu"
+        return torch
+    except Exception as e:
+        err = e
+        if "WinError 126" in str(e) or "DLL load failed" in str(e):
+            err = RuntimeError(
+                f"{e}\nWindows 上通常是缺 VC++ 运行库（msvcp140.dll）："
+                "装 Microsoft Visual C++ 2015-2022 x64 后重启本程序")
+            err.__cause__ = e
+        _TORCH_ERR = err
+        raise err
+
+
+def _device():
+    if sys.platform != "darwin":  # MPS 只有 macOS 有，Windows/Linux 别为探测去碰 torch
+        return "cpu"
+    try:
+        return "mps" if _torch().backends.mps.is_available() else "cpu"
     except Exception:
         return "cpu"
 
@@ -33,6 +63,7 @@ def _device():
 def _model():
     global _MODEL
     if _MODEL is None:
+        _torch()  # 先自己 import，失败时留下原始错误而不是 torch 的二次导入报错
         from ultralytics import YOLO
         _MODEL = YOLO("yolov8n.pt")  # 首次运行自动下载 ~6MB
     return _MODEL
@@ -121,7 +152,7 @@ def warmup():
         if _lpr_available():
             _lpr()(dummy)
     except Exception:
-        pass
+        logging.getLogger("app").exception("vision warmup failed")
 
 
 def video_info(path):
