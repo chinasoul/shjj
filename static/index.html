@@ -440,33 +440,7 @@
 
 <section class="card cfg" id="cfgPanel" style="display:none;max-width:640px">
   <h2>设置</h2>
-  <label for="cfgFfmpeg">ffmpeg 路径</label>
-  <div class="toolInput">
-    <input id="cfgFfmpeg" placeholder="ffmpeg 或 /usr/local/bin/ffmpeg">
-    <button type="button" class="installBtn" data-tool="ffmpeg">安装</button>
-  </div>
-  <div class="toolRow">
-    <span id="ffmpegDot" class="dot"></span>
-    <span id="cfgFfmpegInfo">检测中…</span>
-  </div>
-  <label for="cfgAdb">adb 路径</label>
-  <div class="toolInput">
-    <input id="cfgAdb" placeholder="adb 或完整路径">
-    <button type="button" class="installBtn" data-tool="adb">安装</button>
-  </div>
-  <div class="toolRow">
-    <span id="adbDot" class="dot"></span>
-    <span id="cfgAdbInfo">检测中…</span>
-  </div>
-  <label for="cfgExiftool">exiftool 路径</label>
-  <div class="toolInput">
-    <input id="cfgExiftool" placeholder="exiftool 或完整路径（可选）">
-    <button type="button" class="installBtn" data-tool="exiftool">安装</button>
-  </div>
-  <div class="toolRow">
-    <span id="exiftoolDot" class="dot"></span>
-    <span id="cfgExiftoolInfo">检测中…</span>
-  </div>
+  <div id="cfgTools"></div>
   <div class="muted">安装会调用 brew / winget，失败就手动配置；留空用 PATH 里的同名命令。</div>
   <label>百度地图 AK
     <input id="cfgAk" placeholder="留空用内置 key">
@@ -587,6 +561,18 @@
     <div class="row" style="justify-content:flex-end">
       <button type="button" id="cancelSubmit">取消</button>
       <button type="button" id="confirmSubmit" class="primary">确认提交</button>
+    </div>
+  </div>
+</div>
+
+<!-- 首次使用引导 -->
+<div id="onboardModal" class="modal">
+  <div class="modal-box cfg">
+    <h3>首次使用：检查依赖</h3>
+    <div class="muted">已自动检测常见安装位置。找不到可以点「浏览」选择，或直接填路径；留空用 PATH 里的同名命令。</div>
+    <div id="obTools"></div>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" id="obDone" class="primary">不再显示</button>
     </div>
   </div>
 </div>
@@ -1621,27 +1607,51 @@ function shortVer(v) {
   const m = String(v || '').match(/version\s+([^\s]+)/i);
   return m ? m[1] : String(v || '').split(/\s+/)[0];
 }
-async function checkTools() {
+/* ---- 工具路径：设置页和首次引导共用同一套行/检测/安装/浏览 ---- */
+const TOOL_ROWS = [
+  ['ffmpeg', 'ffmpeg（剪辑视频，必需）', 'ffmpeg 或完整路径'],
+  ['adb', 'adb（读取 TGT 用，可选）', 'adb 或完整路径'],
+  ['exiftool', 'exiftool（读视频 GPS，可选）', 'exiftool 或完整路径'],
+];
+function toolRowsHtml(prefix) {
+  return TOOL_ROWS.map(([tool, label, ph]) => {
+    const cap = tool[0].toUpperCase() + tool.slice(1);
+    return `<label for="${prefix}${cap}">${label}</label>
+      <div class="toolInput">
+        <input id="${prefix}${cap}" placeholder="${ph}">
+        <button type="button" class="browseBtn" data-tool="${tool}" data-prefix="${prefix}">浏览</button>
+        <button type="button" class="installBtn" data-tool="${tool}" data-prefix="${prefix}">安装</button>
+      </div>
+      <div class="toolRow"><span id="${prefix}${cap}Dot" class="dot"></span><span id="${prefix}${cap}Info">检测中…</span></div>`;
+  }).join('');
+}
+function toolIds(prefix, tool) {
+  const cap = tool[0].toUpperCase() + tool.slice(1);
+  return { input: $(prefix + cap), info: $(prefix + cap + 'Info'), dot: $(prefix + cap + 'Dot') };
+}
+$('cfgTools').innerHTML = toolRowsHtml('cfg');
+$('obTools').innerHTML = toolRowsHtml('ob');
+
+async function checkTools(prefix = 'cfg') {
   try {
     const j = await parseJson(await F('/api/check_tools'));
     if (!j.ok) {
-      ['cfgFfmpegInfo', 'cfgAdbInfo', 'cfgExiftoolInfo']
-        .forEach(id => $(id).textContent = '检测失败：' + j.error);
-      $('cfgWarn').style.display = '';
+      TOOL_ROWS.forEach(([tool]) => {
+        const { info } = toolIds(prefix, tool);
+        if (info) info.textContent = '检测失败：' + j.error;
+      });
+      if (prefix === 'cfg') $('cfgWarn').style.display = '';
       return;
     }
     for (const [name, st] of Object.entries(j.tools)) {
-      const cap = name[0].toUpperCase() + name.slice(1);
-      const dot = $(name + 'Dot');
-      if (dot) dot.className = 'dot ' + (st.ok ? 'ok' : 'bad');
-      const info = $('cfg' + cap + 'Info');
-      if (info) info.textContent = st.ok
-        ? '已安装' + (st.version ? ' · ' + shortVer(st.version) : '')
-        : (st.path ? '不可用' : '未找到');
-      const input = $('cfg' + cap);
-      if (input && st.path) input.value = st.path;
+      const { input, info, dot } = toolIds(prefix, name);
+      if (!input) continue;
+      dot.className = 'dot ' + (st.ok ? 'ok' : 'bad');
+      info.textContent = st.ok ? '已找到' + (st.version ? ' · ' + shortVer(st.version) : '')
+                               : (st.path ? '不可用' : '未找到');
+      if (st.path) input.value = st.path;
     }
-    $('cfgWarn').style.display = (j.tools.ffmpeg && j.tools.ffmpeg.ok) ? 'none' : '';
+    if (prefix === 'cfg') $('cfgWarn').style.display = (j.tools.ffmpeg && j.tools.ffmpeg.ok) ? 'none' : '';
   } catch (e) {}
 }
 async function loadCfg() {
@@ -1670,19 +1680,17 @@ function showSettings() {
 $('tabCfg').onclick = showSettings;
 document.querySelectorAll('.installBtn').forEach(btn => {
   btn.onclick = async () => {
-    const tool = btn.dataset.tool;
-    const info = $('cfg' + tool[0].toUpperCase() + tool.slice(1) + 'Info');
+    const prefix = btn.dataset.prefix || 'cfg';
+    const { input, info } = toolIds(prefix, btn.dataset.tool);
     btn.disabled = true;
     if (info) info.textContent = '安装中，可能需要几分钟…';
     try {
       const j = await parseJson(await F('/api/install_tool', { method: 'POST',
-        headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tool }) }));
+        headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tool: btn.dataset.tool }) }));
       if (!j.ok) { if (info) info.textContent = j.error; return; }
-      if (tool === 'ffmpeg') $('cfgFfmpeg').value = j.path;
-      if (tool === 'adb') $('cfgAdb').value = j.path;
-      if (tool === 'exiftool') $('cfgExiftool').value = j.path;
+      if (input) input.value = j.path;
       if (info) info.textContent = '安装完成，检测中…';
-      checkTools();
+      checkTools(prefix);
     } catch (e) {
       if (info) info.textContent = '安装失败：' + e;
     } finally {
@@ -1708,6 +1716,46 @@ for (const [id, key] of Object.entries(CFG_FIELDS)) {
     }
   });
 }
+
+/* ---- 首次使用引导 ---- */
+function showOnboard() {
+  $('onboardModal').style.display = 'flex';
+  checkTools('ob');
+}
+async function finishOnboard() {
+  const body = { onboarded: '1' };
+  for (const k of ['ffmpeg', 'adb', 'exiftool']) body[k] = toolIds('ob', k).input.value.trim();
+  try {
+    await F('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'},
+                             body: JSON.stringify(body) });
+  } catch (e) {}
+  $('onboardModal').style.display = 'none';
+  checkTools();
+}
+$('obDone').onclick = finishOnboard;
+document.querySelectorAll('.browseBtn').forEach(btn => {
+  btn.onclick = async () => {
+    const prefix = btn.dataset.prefix || 'cfg';
+    const { input, info } = toolIds(prefix, btn.dataset.tool);
+    btn.disabled = true;
+    if (info) info.textContent = '等待选择文件…';
+    try {
+      const j = await parseJson(await F('/api/browse_tool', { method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ tool: btn.dataset.tool }) }));
+      if (!j.ok) { if (info) info.textContent = j.error; return; }
+      if (input) {
+        input.value = j.path;
+        if (prefix === 'cfg') input.dispatchEvent(new Event('change'));  // 设置页照常自动保存
+      }
+      if (info) info.textContent = '已选择';
+    } catch (e) {
+      if (info) info.textContent = '选择失败：' + e;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+});
 $('cfgPullTgt').onclick = async () => {
   const serial = $('cfgSerial').value.trim();
   setStatus('从设备读取 TGT…');
@@ -2196,6 +2244,7 @@ checkTools();  // 页面加载就检查一次，ffmpeg 缺失时设置标签显�
   try {
     const c = await (await F('/api/config')).json();
     if (c.ok && c.tgt) setTgt(c.tgt);  // 上次保存的 TGT，重启浏览器也不用重填
+    if (c.ok && !c.onboarded) showOnboard();  // 每次启动都提示，点「不再显示」写入 config 后才永久关闭
   } catch (e) {}
 })();
 

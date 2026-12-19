@@ -38,7 +38,7 @@ for _d in (UPLOADS, CLIPS, PROXIES, REPORTS):
 
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 DEFAULT_CONFIG = {"ffmpeg": "ffmpeg", "adb": "adb", "exiftool": "exiftool",
-                  "baidu_ak": "", "amap_key": "", "lpr_dir": "",
+                  "baidu_ak": "", "amap_key": "", "lpr_dir": "", "onboarded": "",
                   "tgt": "", "web_cookies": {}, "web_phone": "", "web_form": "",
                   "web_info": {}, "web_history": {}}
 
@@ -407,6 +407,36 @@ def install_tool():
         set_adb(path)
     save_config()
     return jsonify({"ok": True, "path": path, "output": out})
+
+
+@app.post("/api/browse_tool")
+def browse_tool():
+    """本机应用：弹系统文件选择框拿完整路径（浏览器出于安全拿不到本地路径）。"""
+    name = (request.get_json(force=True) or {}).get("tool")
+    title = f"选择 {name}" if name in TOOLS else "选择文件"
+    try:
+        if sys.platform == "darwin":
+            r = subprocess.run(["osascript", "-e",
+                                f'POSIX path of (choose file with prompt "{title}")'],
+                               capture_output=True, text=True, timeout=300)
+        elif sys.platform == "win32":
+            ps = ("Add-Type -AssemblyName System.Windows.Forms;"
+                  "$d=New-Object System.Windows.Forms.OpenFileDialog;"
+                  f"$d.Title='{title}';"
+                  "if($d.ShowDialog() -eq 'OK'){Write-Output $d.FileName}")
+            r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
+                               capture_output=True, text=True, timeout=300)
+        else:
+            r = subprocess.run(["zenity", "--file-selection", f"--title={title}"],
+                               capture_output=True, text=True, timeout=300)
+    except FileNotFoundError:
+        return fail("系统没有可用的文件选择框，请直接输入路径")
+    except subprocess.TimeoutExpired:
+        return fail("选择超时，请直接输入路径")
+    p = (r.stdout or "").strip()
+    if r.returncode != 0 or not p:
+        return fail("已取消")
+    return jsonify({"ok": True, "path": p})
 
 
 def _make_proxy(fid, src, playable):
