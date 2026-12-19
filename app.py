@@ -5,6 +5,7 @@
 之后自动打开 http://127.0.0.1:8000
 """
 import importlib
+import calendar
 import json
 import logging
 import mmap
@@ -120,7 +121,7 @@ _ka_lg.addHandler(_log_file)
 _ka_lg.propagate = False
 FILES = {}  # id -> path
 PART_FILES = {}  # 分片 id -> path
-PART_GPS = {}  # 分片 id -> GPS，上传时读一次；拼接会丢掉记录仪的 gps atom
+PART_GPS = {}  # 分片 id -> GPS 轨迹，上传时读一次；拼接会丢掉记录仪的 gps atom
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".avi", ".mkv", ".webm"}
 
 
@@ -238,52 +239,128 @@ def _iso6709(s):
     return (_iso6709_coord(m.group(1)), _iso6709_coord(m.group(2))) if m else None
 
 
+# 只能举报上海的违章：视频 GPS 不在这个框里就一定是读错了（解析的格式不对、或者是无效定位）。
+# 上海市（含崇明、金山、南汇）大约北纬 30.67–31.88、东经 120.85–122.2，四周放宽一点；
+# 框是矩形，会包进昆山、嘉兴的一部分，这只是用来挡掉读错的数据，不是辖区判断
+SH_BOX = (30.6, 31.95, 120.8, 122.3)
+
+
+def _in_sh(lat, lng):
+    return SH_BOX[0] <= lat <= SH_BOX[1] and SH_BOX[2] <= lng <= SH_BOX[3]
+
+
 def _freegps(path):
-    """Novatek 记录仪把 GPS 存在 mdat 的 freeGPS 块里，exiftool 不解析。"""
+    """G600V2 记录仪的 freeGPS 块（大约每秒一个）。exiftool 认识二十来种 freeGPS 布局，但不认这种：
+    它的状态位是 0/1 而不是 'A'，坐标直接是度数，前面还多了 16 字节的型号。
+
+    返回轨迹 [[相对第一个块的秒数, lat, lng], ...]，只留有效定位。按块里的 UTC 时间算秒数，
+    不按块的顺序：实测有同一秒重复的块。隧道里状态字节是 0、坐标停在最后一次定位，要跳过。
+    """
+    pts = []  # (秒数, 状态, lat, lng)
     try:
         with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
             i = m.find(b"freeGPS ")
             while i >= 4:
-                # shortcut: G600V2 布局（纬度 +56、经度 +60），换其他记录仪型号需调整
-                if i + 64 <= len(m) and m[i - 4:i] == b"\x00\x00\x40\x00":
+                # G600V2 布局：UTC 时分秒年月日 +28..+48、状态 +52、南北 +53、东西 +54、纬度 +56、经度 +60。
+                # 状态和南北东西三个字节对得上才认，别家布局在这里是别的数据（如 Viofo 的浮点坐标）
+                if (i + 64 <= len(m) and m[i - 4:i] == b"\x00\x00\x40\x00" and m[i + 52] in (0, 1)
+                        and m[i + 53] in b"NS" and m[i + 54] in b"EW"):
+                    hh, mi, ss, yy, mo, dd = struct.unpack("<6I", m[i + 28:i + 52])
                     lat, lng = struct.unpack("<ff", m[i + 56:i + 64])
-                    if -90 <= lat <= 90 and -180 <= lng <= 180 and (lat or lng):
-                        return {"lat": lat, "lng": lng}
+                    if (1 <= mo <= 12 and 1 <= dd <= 31 and hh < 24 and mi < 60 and ss < 61
+                            and -90 <= lat <= 90 and -180 <= lng <= 180 and (lat or lng)):
+                        lat = -lat if m[i + 53] == ord("S") else lat
+                        lng = -lng if m[i + 54] == ord("W") else lng
+                        pts.append((calendar.timegm((2000 + yy, mo, dd, hh, mi, ss)), m[i + 52], lat, lng))
                 i = m.find(b"freeGPS ", i + 1)
     except (OSError, ValueError, struct.error):
         pass
-    return None
+    if not pts:
+        return []
+    t0 = pts[0][0]
+    # 没有一个块的状态是 1 时，可能这个型号不用这个字节，全部照收
+    ok = [p for p in pts if p[1] == 1] or pts
+    return [[t - t0, lat, lng] for t, _s, lat, lng in ok]
 
 
-def _exiftool_gps(path):
-    """用 exiftool 读视频 GPS（WGS84）；没装或没有就返回 None。"""
-    try:
-        r = subprocess.run(
-            [CONFIG.get("exiftool") or "exiftool", "-j", "-n",
-             "-GPSLatitude", "-GPSLongitude", "-GPSLatitudeRef", "-GPSLongitudeRef",
-             "-GPSCoordinates", "-QuickTime:GPSCoordinates", path],
-            capture_output=True, text=True, timeout=30)
-        d = (json.loads(r.stdout or "[]") or [{}])[0]
-    except Exception:
-        return _freegps(path)
-    try:
-        lat, lng = float(d["GPSLatitude"]), float(d["GPSLongitude"])
-        if str(d.get("GPSLatitudeRef", "N")).startswith("S"):
+def _exif_time(v):
+    """exiftool 的 GPSDateTime（如 2026:12:18 04:35:39.5Z）→ 秒数，只拿来算相对时间。"""
+    m = re.match(r"(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d(?:\.\d+)?)", str(v or ""))
+    if not m:
+        return None
+    y, mo, d, h, mi = (int(x) for x in m.groups()[:5])
+    return calendar.timegm((y, mo, d, h, mi, 0)) + float(m.group(6))
+
+
+def _exif_latlng(x):
+    lat, lng = x.get("GPSLatitude"), x.get("GPSLongitude")
+    if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+        if str(x.get("GPSLatitudeRef", "N")).startswith("S"):
             lat = -abs(lat)
-        if str(d.get("GPSLongitudeRef", "E")).startswith("W"):
+        if str(x.get("GPSLongitudeRef", "E")).startswith("W"):
             lng = -abs(lng)
-        return {"lat": lat, "lng": lng}
-    except (KeyError, ValueError, TypeError):
-        pass
-    q = d.get("GPSCoordinates") or d.get("QuickTime:GPSCoordinates")
+        return lat, lng
+    q = x.get("GPSCoordinates")
     if q:
         c = _iso6709(q)
         if c:
-            return {"lat": c[0], "lng": c[1]}
+            return c
         m = re.match(r"([+-]?\d+(?:\.\d+)?)[,\s]+([+-]?\d+(?:\.\d+)?)", str(q))
         if m:
-            return {"lat": float(m.group(1)), "lng": float(m.group(2))}
-    return _freegps(path)
+            return float(m.group(1)), float(m.group(2))
+    return None
+
+
+def _exiftool_track(path):
+    """exiftool -ee 读轨迹：它认识二十来种行车记录仪的 freeGPS 格式，以及 GoPro、大疆、手机录像等。
+
+    -G3 下每个采样点一组 DocN:...；手机录像只有一个坐标（Main:...），当成第 0 秒。
+    每点时间用 SampleTime（片内秒数），没有就用 GPSDateTime 相对第一个点（freeGPS 就没有 SampleTime）。
+    """
+    try:
+        r = subprocess.run(
+            [CONFIG.get("exiftool") or "exiftool", "-ee", "-n", "-j", "-G3", "-SampleTime",
+             "-GPSDateTime", "-GPSLatitude", "-GPSLongitude", "-GPSLatitudeRef", "-GPSLongitudeRef",
+             "-GPSCoordinates", path],
+            capture_output=True, text=True, timeout=120)
+        d = (json.loads(r.stdout or "[]") or [{}])[0]
+    except Exception:  # 没装 exiftool、超时、输出不对
+        return []
+    groups = {}
+    for k, v in d.items():
+        g, _, tag = k.partition(":")
+        if tag:
+            groups.setdefault(g, {})[tag] = v
+    docs = [x for g, x in groups.items() if g.startswith("Doc") and _exif_latlng(x)]
+    if not docs:
+        ll = _exif_latlng(groups.get("Main", {}))
+        return [[0, *ll]] if ll else []
+    times = [_exif_time(x.get("GPSDateTime")) for x in docs]
+    t0 = min((t for t in times if t is not None), default=None)
+    out = []
+    for k, (x, gt) in enumerate(zip(docs, times)):
+        st = x.get("SampleTime")
+        # 都没有时间的只能按顺序当每秒一个
+        t = st if isinstance(st, (int, float)) else gt - t0 if gt is not None else k
+        out.append([t, *_exif_latlng(x)])
+    return sorted(out)
+
+
+def _video_gps(path):
+    """视频 GPS 轨迹 [[秒数, lat, lng], ...]（WGS84）；没有返回 []。
+
+    先试 G600V2 的 freeGPS（快，不用起 exiftool），再试 exiftool。每种只留上海范围内的点：
+    一种读出来全在上海外面，说明格式认错了，换下一种。
+    """
+    for read in (_freegps, _exiftool_track):
+        track = read(path)
+        sh = [p for p in track if _in_sh(p[1], p[2])]
+        if sh:
+            return sh
+        if track:
+            alog.info("video gps %s: %d 个点都不在上海，丢掉（首点 %.5f,%.5f）",
+                      read.__name__, len(track), track[0][1], track[0][2])
+    return []
 
 
 TOOLS = {
@@ -604,7 +681,7 @@ def part_upload():
     p = os.path.join(PARTS, pid + (ext if ext in VIDEO_EXT else ".mp4"))
     f.save(p)
     PART_FILES[pid] = p
-    PART_GPS[pid] = _exiftool_gps(p)
+    PART_GPS[pid] = _video_gps(p)
     return jsonify({"ok": True, "id": pid})
 
 
@@ -630,8 +707,13 @@ def upload():
     paths = [PART_FILES[i] for i in pids]
     for i in pids:
         if i not in PART_GPS:  # 重启后内存里没有，补读一次
-            PART_GPS[i] = _exiftool_gps(PART_FILES[i])
-    gps = next((PART_GPS[i] for i in pids if PART_GPS[i]), None)
+            PART_GPS[i] = _video_gps(PART_FILES[i])
+    # 各段轨迹按时长接起来，时间对上拼接后的视频；单段不用再探一次时长
+    gps, off = [], 0.0
+    for i, p in zip(pids, paths):
+        gps += [[t + off, lat, lng] for t, lat, lng in PART_GPS[i]]
+        if len(pids) > 1:
+            off += _probe(p)[2]
     fid = uuid.uuid4().hex
     if len(paths) == 1:
         out = os.path.join(UPLOADS, fid + os.path.splitext(paths[0])[1])

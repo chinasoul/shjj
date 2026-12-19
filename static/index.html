@@ -1090,11 +1090,22 @@ async function doUpload() {
   }
 }
 
+// videoGps：GPS 轨迹 [[秒数, lat, lng], ...]，按违章时刻取最近的一次有效定位
 function showGps(g) {
-  videoGps = g || null;
+  videoGps = Array.isArray(g) ? (g.length ? g : null)
+    : g && g.lat ? [[0, g.lat, g.lng]] : null;  // 旧草稿里存的是单点 {lat, lng}
   $('useGps').style.display = videoGps ? '' : 'none';
-  if (videoGps) $('useGps').textContent =
-    `📍 使用视频 GPS（${videoGps.lat.toFixed(5)}, ${videoGps.lng.toFixed(5)}）`;
+  updateGpsBtn();
+}
+function gpsAt(t) {
+  return videoGps.reduce((b, p) => Math.abs(p[0] - t) < Math.abs(b[0] - t) ? p : b);
+}
+function updateGpsBtn() {
+  if (!videoGps) return;
+  const [pt, lat, lng] = gpsAt(vioT), gap = Math.abs(pt - vioT);
+  // 只有一个点的（如手机视频）本来就是整段一个坐标，不算「没信号」
+  $('useGps').textContent = `📍 使用视频 GPS（${lat.toFixed(5)}, ${lng.toFixed(5)}）` +
+    (videoGps.length > 1 && gap > 3 ? `：违章时刻没有 GPS 信号，用的是 ${Math.round(gap)} 秒${pt < vioT ? '前' : '后'}的定位` : '');
 }
 
 // init 在拿到时长后设置时间轴标记
@@ -1150,6 +1161,7 @@ function renderTimeline() {
   mPlate.style.left = pct(plateT) + '%';
   mVio.querySelector('.time').textContent = '违章时刻 ' + fmtMs(vioT);
   mPlate.querySelector('.time').textContent = '车牌较清晰时刻 ' + fmtMs(plateT);
+  updateGpsBtn();  // 按钮上的坐标跟着违章时刻走
   const dur = selEnd - selStart;
   $('rangeLabel').textContent = `${fmt(selStart)} - ${fmt(selEnd)} / ${fmt(duration)}（${dur.toFixed(1)} 秒）`;
   $('rangeLabel').style.color = (dur < 5 || dur > 20) ? '#c00' : '';
@@ -1647,7 +1659,8 @@ $('useGps').onclick = async () => {
   $('useGps').disabled = true;
   setStatus('读取视频 GPS 位置…');
   try {
-    const j = await pickAt(videoGps.lng, videoGps.lat, true);
+    const [, lat, lng] = gpsAt(vioT);
+    const j = await pickAt(lng, lat, true);
     if (!j) return setStatus('GPS 定位失败：' + $('coords').textContent);
     map.setView([j.lat, j.lng], 17);
     if (!j.warn) setStatus('已使用视频 GPS 位置');
