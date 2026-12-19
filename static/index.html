@@ -353,9 +353,13 @@
   @media (prefers-reduced-motion: reduce) { .drawer, .toast { transition: none; } }
 
   @media (max-width: 1100px) {
-    #mainRow { flex-direction: column; }
-    #colLeft, #colRight { flex: none; width: 100%; }
-    #probe { width: 100%; }
+    /* 窄屏（或页面放大）时两列拆开按卡片排：车牌识别紧跟视频，别被整列地图挤到后面 */
+    #mainRow { flex-direction: column; align-items: stretch; gap: 20px; }
+    #colLeft, #colRight { display: contents; }
+    #videoCard { order: 1; margin-bottom: 0; }
+    #probe { order: 2; width: 100%; }
+    #addrCard { order: 3; }
+    #reportCard { order: 4; }
     .login { padding-left: 0; border-left: 0; }
   }
 </style>
@@ -1099,6 +1103,8 @@ function playVideo(url, init) {
   const vid = $('video');
   vid.dataset.proxied = '';
   vid.onloadedmetadata = () => {
+    // 视频轨解不了、音轨能放时浏览器不报错，只当纯音频放（画面一直黑），如 Windows 上不支持 HEVC 的 Edge/Chrome
+    if (!vid.videoWidth) return vid.onerror();
     duration = vid.duration;
     init();
     renderTimeline();
