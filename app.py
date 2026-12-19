@@ -33,7 +33,8 @@ UPLOADS = os.path.join(ROOT, "uploads")
 CLIPS = os.path.join(ROOT, "clips")
 PROXIES = os.path.join(ROOT, "proxies")  # 浏览器放不了的编码，转一份 H.264 预览
 REPORTS = os.path.join(ROOT, "reports")  # 提交成功的片段和举报信息，不参与 24 小时清理
-for _d in (UPLOADS, CLIPS, PROXIES, REPORTS):
+PARTS = os.path.join(ROOT, "parts")  # 页面选的原始视频副本：每个只传一次，删视频/提交成功/关页面时由页面删掉
+for _d in (UPLOADS, CLIPS, PROXIES, REPORTS, PARTS):
     os.makedirs(_d, exist_ok=True)
 
 CONFIG_PATH = os.path.join(ROOT, "config.json")
@@ -111,6 +112,8 @@ _ka_lg = logging.getLogger("web.keepalive")  # 保活日志只写文件，不刷
 _ka_lg.addHandler(_log_file)
 _ka_lg.propagate = False
 FILES = {}  # id -> path
+PART_FILES = {}  # 分片 id -> path
+PART_GPS = {}  # 分片 id -> GPS，上传时读一次；拼接会丢掉记录仪的 gps atom
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".avi", ".mkv", ".webm"}
 
 
@@ -125,6 +128,10 @@ def _rebuild_files():
             p = os.path.join(d, n)
             if fid not in FILES or "_" not in stem:  # 拼接产物优先于分片
                 FILES[fid] = p
+    for n in os.listdir(PARTS):
+        stem, ext = os.path.splitext(n)
+        if ext.lower() in VIDEO_EXT:
+            PART_FILES[stem] = os.path.join(PARTS, n)
 
 
 @app.before_request
@@ -480,7 +487,7 @@ def prune():
     """
     cutoff = time.time() - 24 * 3600
     dead = set()
-    for d in (UPLOADS, CLIPS, PROXIES):
+    for d in (UPLOADS, CLIPS, PROXIES, PARTS):
         for n in os.listdir(d):
             p = os.path.join(d, n)
             if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
@@ -488,6 +495,9 @@ def prune():
                 dead.add(p)
     for fid in [f for f, p in FILES.items() if p in dead]:
         drop(fid)
+    for pid in [i for i, p in PART_FILES.items() if p in dead]:
+        PART_FILES.pop(pid, None)
+        PART_GPS.pop(pid, None)
 
 
 _rebuild_files()
@@ -514,23 +524,52 @@ def index():
     return resp
 
 
-@app.post("/api/upload")
-def upload():
-    files = request.files.getlist("file")
-    if not files:
+@app.post("/api/part")
+def part_upload():
+    f = request.files.get("file")
+    if not f:
         return fail("没有文件")
     prune()
+    pid = uuid.uuid4().hex
+    ext = os.path.splitext(f.filename)[1].lower()
+    p = os.path.join(PARTS, pid + (ext if ext in VIDEO_EXT else ".mp4"))
+    f.save(p)
+    PART_FILES[pid] = p
+    PART_GPS[pid] = _exiftool_gps(p)
+    return jsonify({"ok": True, "id": pid})
+
+
+@app.delete("/api/part/<pid>")
+def part_delete(pid):
+    p = PART_FILES.pop(pid, None)
+    PART_GPS.pop(pid, None)
+    if p and os.path.exists(p):
+        os.remove(p)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/upload")
+def upload():
+    """按页面给的分片顺序拼成一个视频；分片保留，下次增删、排序直接复用。"""
+    d = request.get_json(force=True)
+    pids = d.get("parts") or []
+    if not pids:
+        return fail("没有文件")
+    if not all(isinstance(i, str) and i in PART_FILES for i in pids):
+        return fail("视频分片不存在，请重新选择视频")
+    prune()
+    paths = [PART_FILES[i] for i in pids]
+    for i in pids:
+        if i not in PART_GPS:  # 重启后内存里没有，补读一次
+            PART_GPS[i] = _exiftool_gps(PART_FILES[i])
+    gps = next((PART_GPS[i] for i in pids if PART_GPS[i]), None)
     fid = uuid.uuid4().hex
-    paths = []
-    for i, f in enumerate(files):
-        ext = os.path.splitext(f.filename)[1].lower()
-        p = os.path.join(UPLOADS, f"{fid}_{i}{ext if ext in VIDEO_EXT else '.mp4'}")
-        f.save(p)
-        paths.append(p)
-    # 拼接会丢掉记录仪的 gps atom，所以从原始分片里读，而不是读 out
-    gps = next((g for p in paths if (g := _exiftool_gps(p))), None)
     if len(paths) == 1:
-        out = paths[0]
+        out = os.path.join(UPLOADS, fid + os.path.splitext(paths[0])[1])
+        try:
+            os.link(paths[0], out)  # 硬链接：删拼接结果不会删掉分片，也不占额外空间
+        except OSError:
+            shutil.copyfile(paths[0], out)
     else:
         lst = os.path.join(UPLOADS, f"{fid}.txt")
         with open(lst, "w", encoding="utf-8") as fh:
@@ -550,20 +589,16 @@ def upload():
         finally:
             os.remove(lst)
         if timed_out or r.returncode != 0:
-            for p in paths:
-                os.remove(p)
             if os.path.exists(out):
                 os.remove(out)
-            return fail("拼接超时" if timed_out else r.stderr[-800:])
-        for p in paths:
-            os.remove(p)
+            return fail("视频合并超时" if timed_out else r.stderr[-800:])
     FILES[fid] = out
     v, a, dur = _probe(out)
     playable = _browser_ok(v, a, out)
     direct_ok = (playable and 5 <= dur <= 20
                  and os.path.getsize(out) <= 70 * 1024 * 1024)
     return jsonify({"ok": True, "id": fid, "url": f"/media/{fid}",
-                    "names": [f.filename for f in files],
+                    "names": d.get("names") or [],
                     "direct_ok": direct_ok, "duration": dur,
                     "gps": gps})
 
@@ -623,14 +658,15 @@ def clip():
     dur = end - start
     cid = uuid.uuid4().hex
     out = os.path.join(CLIPS, cid + ".mp4")
-    # 按画质编码（CRF 23）：4K 实测 6 秒约 20MB，和原片肉眼无差别；固定按 70MB 反推码率会到原片的 2.5 倍。
+    # 按画质编码：4K 雨天行车 13.6 秒实测 veryfast/CRF23 59.7MB（VMAF 98.4），medium/CRF26 39.5MB（VMAF 98.2），
+    # 画质几乎不变、小三分之一，编码约慢一倍。固定按 70MB 反推码率会到原片的 2.5 倍。
     # 官方要求单文件 ≤70MB，反推出的码率只当上限，保证极端画面也不超
     limit = 70 * 1024 * 1024
     kbps = max(500, int(limit * 8 * 0.9 / dur / 1000))
     try:
         r = run_ffmpeg(["-ss", f"{start:.3f}", "-i", src,
                         "-t", f"{dur:.3f}", "-c:v", "libx264",
-                        "-preset", "veryfast", "-crf", "23",
+                        "-preset", "medium", "-crf", "26",
                         "-maxrate", f"{kbps}k",
                         "-bufsize", f"{kbps * 2}k",
                         "-c:a", "aac", "-b:a", "96k",
