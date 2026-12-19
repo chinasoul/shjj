@@ -241,6 +241,11 @@ def _frames_at(path, times):
             i = min(need)
             cap.set(cv2.CAP_PROP_POS_FRAMES, i)
             while need:
+                if i not in need:  # 用不到的帧只解码不取图，省掉 4K 的颜色转换（读 9 帧快约 25%，实测）
+                    if not cap.grab():
+                        break
+                    i += 1
+                    continue
                 ok, img = cap.read()
                 if not ok:
                     break
@@ -306,10 +311,10 @@ _TIME_RE = re.compile(
     r"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?[ T]*(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?")
 
 
-def _time_from_img(img):
-    """从一帧里读水印时间，返回 (时间字符串, 票数) 里最好的那个。"""
-    votes = {}
-    for text, score, _ in _texts(img):
+def _time_from_img(img, texts=None):
+    """从一帧（或已经识别好的文字）里读水印时间，返回 (最好的时间, 票数前三, 它的框)。"""
+    votes, boxes = {}, {}
+    for text, score, box in (_texts(img) if texts is None else texts):
         m = _TIME_RE.search(unicodedata.normalize("NFKC", text))
         if not m:
             continue
@@ -318,21 +323,46 @@ def _time_from_img(img):
             continue
         key = f"{y}-{int(mo):02d}-{int(d):02d} {int(h):02d}:{mi}:{s}"
         votes[key] = votes.get(key, 0) + (2 if score > 0.85 else 1)
+        boxes.setdefault(key, box)
     best = sorted(votes.items(), key=lambda kv: -kv[1])
-    return (best[0][0] if best else None), best[:3]
+    return (best[0][0] if best else None), best[:3], (boxes[best[0][0]] if best else None)
 
 
 _WM_CACHE = {}
+_WM_BOX = {}  # 文件 -> 水印所在区域；同一段视频水印位置固定
 _WM_LOCK = threading.Lock()
 
 
+def _read_wm(path, img):
+    """读一帧的水印时间。整帧 OCR 是最贵的一步（4K 帧按原尺寸检测，Windows 上约 1.4s），
+    所以第一次整帧读时记下水印那一行的位置，之后只读这一行，读不出再退回整帧。
+
+    只裁一行时宽高比超过 8，RapidOCR 会跳过文字检测直接识别，每帧只要几毫秒（实测）。
+    """
+    box = _WM_BOX.get(path)
+    if box:
+        x1, y1, x2, y2 = box
+        texts = _texts(img[y1:y2, x1:x2])
+        # 宽高比不到 8 时还会走检测，可能把日期和时间拆成两段，拼回一行再认
+        joined = " ".join(t for t, _s, _b in sorted(texts, key=lambda x: x[2][0]))
+        wm = _time_from_img(None, texts)[0] or _time_from_img(None, [(joined, 1.0, None)])[0]
+        if wm:
+            return wm
+    wm, _, b = _time_from_img(img)
+    if b:  # 左右外扩半个字高、上下 0.2 个，兜住每帧框的小抖动，又保持一行的宽高比
+        lh, (h, w) = b[3] - b[1], img.shape[:2]
+        _WM_BOX[path] = (max(0, int(b[0] - 0.5 * lh)), max(0, int(b[1] - 0.2 * lh)),
+                         min(w, int(b[2] + 0.5 * lh)), min(h, int(b[3] + 0.2 * lh)))
+    return wm
+
+
 def _watermark(path, t, img):
-    """水印按秒变化：同一文件同一秒内重复 probe 不重复 OCR（整帧 OCR 是最贵的一步）。"""
+    """水印按秒变化：同一文件同一秒内重复 probe 不重复 OCR。"""
     key = (path, int(t))
     with _WM_LOCK:
         if key in _WM_CACHE:
             return _WM_CACHE[key]
-    wm, _ = _time_from_img(img)
+    wm = _read_wm(path, img)
     with _WM_LOCK:
         if len(_WM_CACHE) > 600:
             _WM_CACHE.clear()
@@ -346,7 +376,7 @@ def read_time(path, t):
     imgs = _frames_at(path, [t - 0.6, t, t + 0.6])
     for img in imgs.values():
         if img is not None:
-            best, _ = _time_from_img(img)
+            best = _read_wm(path, img)
             if best:
                 votes[best] = votes.get(best, 0) + 1
     ranked = sorted(votes.items(), key=lambda kv: -kv[1])
