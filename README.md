@@ -5,7 +5,7 @@
 
 ## 需要什么
 
-- Python 3.10+
+- Python 3.12–3.14（torch 2.15 有 3.15 的 wheel，但 onnxruntime 1.32 只到 3.14；Windows 实测 3.12，macOS 实测 3.13）
 - Windows 还需要 Microsoft Visual C++ 2015-2022 运行库（torch 依赖 msvcp140.dll）：
   `winget install Microsoft.VCRedist.2015+.x64`，或从
   <https://aka.ms/vs/17/release/vc_redist.x64.exe> 下载安装。
@@ -19,32 +19,23 @@
 
 ## 安装与启动
 
+### macOS / Linux
+
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python app.py
 ```
 
-Windows 把 `.venv/bin/` 换成 `.venv\Scripts\`。浏览器打开 <http://127.0.0.1:8000>。
+### Windows
 
-页面顶部有「随申办APP端举报」和「网页端举报」两个通道：前者用 TGT 提交；后者用手机号 + 短信登录
-`sh.122.gov.cn/jb`，需要额外填身份证号和举证车辆号牌，只接收文字地址。
+```bat
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python app.py
+```
 
-如果视频已经剪好（5–20 秒、H.264 MP4、≤70MB），上传后可直接点「直接使用整个视频」，不重新编码。
-
-视频元数据里有 GPS 时，地址栏会出现「使用视频 GPS」，点一下自动定位并反查地址。
-
-提交成功后，片段视频和举报信息（不含身份证号、姓名）会存到 `reports/`，不会自动清理；在「本地存档」tab
-里可以看到每条的大小，按需删除视频或整条记录。同一个片段可以换一个违法行为再举报一次。
-「举报历史」tab 查的是官方记录：网页平台和 APP 端各一块，需要对应的登录凭证。
-
-上传和剪辑产物存在 `uploads/`、`clips/`，超过 24 小时自动清理。登录凭证保存在本机
-`config.json`（权限 0600）。页面关闭、后台或失焦后，默认 20 分钟暂停网页通道保活、30 分钟退出进程
-（`SHJJ_KEEPALIVE_IDLE_MIN` / `SHJJ_IDLE_EXIT_MIN` 可调）。端口用 `SHJJ_PORT` 改，默认 8000。
-
-`config.json` 里只有配置、登录凭证和网页平台的举报记录，没有绝对路径，整份拷到另一台机器上能直接用
-（拷完记得 `chmod 600`）；凭证有有效期，过期后重新登录或重新读 TGT。`reports/`、`models/` 不在里面，
-要一起搬就单独拷这两个目录。
+首次安装执行前两条；以后启动只跑最后一条（`app.py`）。浏览器打开 <http://127.0.0.1:8000>。
 
 ## 设置
 
@@ -70,15 +61,6 @@ brew / winget，失败就按提示手动配置。设置修改后自动保存。
 
 TGT 只保存在本机 `config.json`，读取后自动写入，重启不用重取；失效时拉取列表或提交会提示
 重新读取。删除其中的 `tgt` 字段即可清除。
-
-## 网络
-
-`sh.122.gov.cn` 在部分网络会被 DNS 过滤。程序会用 DoH 查真实 IP，只覆盖本进程的解析，
-不改系统 DNS；DoH 也被拦时可在系统 `hosts` 里手动指定 IP。
-
-APP 通道的地址必须来自交警道路库（和官方「上海交警总队路名控件」同一个接口），否则提交时会报
-「道路信息校验失败」。地图点选、搜索、视频 GPS 都会按坐标去查这个库，候选里会区分中环路外侧/内侧/匝道。
-本机连不上 `sh.122.gov.cn` 时（比如公司网络过滤），会自动借 adb 连着的手机的流量去查，每次约 5 秒。
 
 ## 已知限制
 
