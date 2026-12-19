@@ -95,6 +95,9 @@
   /* APP 通道地址只能从地图/候选里来，做成明显不可输入的样子 */
   #address[readonly] { background: #f5f2ec; color: var(--sub); border-color: var(--line);
                        cursor: default; outline: none; box-shadow: none; caret-color: transparent; }
+  /* 地址是否通过官方道路库验证：待验证黄色，已验证绿色 */
+  #address.addr-pending { border-color: var(--amber); background: #fff8e1; }
+  #address.addr-ok { border-color: var(--green); background: #eefaf1; }
   .candidates { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .candidate { padding: 3px 10px; border: 1px solid var(--line2); border-radius: 999px; background: #fff;
                color: var(--text); font-size: 12px; }
@@ -885,6 +888,7 @@ $('notes').addEventListener('input', () => localStorage.setItem('shjj_notes', $(
 let roadTimer;
 $('address').addEventListener('input', () => {
   localStorage.setItem('shjj_address', $('address').value.trim());
+  updateAddrState();
   clearTimeout(roadTimer);
   roadTimer = setTimeout(() => webRoads($('address').value), 400);
 });
@@ -1613,6 +1617,18 @@ $('useGps').onclick = async () => {
 };
 
 /* ---- 地址候选 / 历史 ---- */
+// 地址是否已通过官方道路库验证：APP 看交警道路 roadlist，网页看平台道路库选中的那条
+function addrVerified() {
+  return channel === 'web'
+    ? !!webRoad && $('address').value.trim() === webRoad
+    : !!selRoad;
+}
+function updateAddrState() {
+  const el = $('address'), addr = el.value.trim(), ok = addrVerified();
+  el.classList.toggle('addr-ok', !!addr && ok);
+  el.classList.toggle('addr-pending', !!addr && !ok);
+  el.title = addr ? (ok ? '地址已通过官方道路库验证' : '地址尚未通过官方道路库验证') : '';
+}
 // 候选是 {address, ddms?, roadlist?}；选中的那条连同 roadlist 一起提交，刷新后也要带出来
 function setRoad(c) {
   selRoad = c && c.roadlist ? c : null;
@@ -1657,6 +1673,7 @@ function renderCandidates() {
     };
     box.appendChild(b);
   }
+  updateAddrState();
 }
 function loadAddrHistory() {
   try { return JSON.parse(localStorage.getItem('shjj_addr_history_v2') || '[]'); } catch (e) { return []; }
@@ -2160,6 +2177,7 @@ function applyChannel() {
   // 网页版只提交地址文字，允许手动填写；地图选点变成可选
   $('address').readOnly = !web;
   $('address').placeholder = web ? '输入路名（如：南京东路福建中路），再从下方候选里选一条' : '点击地图或搜索后自动填入';
+  updateAddrState();
   if (!WFXW_LIST.includes(selectedWfxw)) selectedWfxw = '';
   $('wfxwBtn').textContent = selectedWfxw || '请选择违法行为';
   renderWebLogin();
