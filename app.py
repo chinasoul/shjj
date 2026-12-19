@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """上海交警违法视频举报 · 本地 Web 端。
 
-启动：.venv/bin/python app.py
-打开：http://127.0.0.1:8000
+启动：python3 app.py（Windows：python app.py）。首次运行会自动建 .venv 并安装依赖，
+之后自动打开 http://127.0.0.1:8000
 """
+import importlib
 import json
 import logging
 import mmap
@@ -13,10 +14,16 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.parse
 import uuid
+
+import bootstrap
+
+if __name__ == "__main__":
+    bootstrap.ensure()  # 缺依赖就建 .venv 装好再重启自己；必须在导入第三方库之前
 
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 
@@ -26,7 +33,7 @@ from pick_address import (amap_candidates, convert, lmkj_post, nearby_address,
 from shjj_report import (api, keygen, list_devices, pull_tgt, set_adb, upload_video,
                          history_list, history_stat, HISTORY_TABS)
 from vision import (crop_box, probe_vehicles,
-                    read_plate_at, read_time, set_lpr_dir, _lpr_available)
+                    read_plate_at, read_time, set_lpr_dir, warmup, _lpr_available)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 UPLOADS = os.path.join(ROOT, "uploads")
@@ -280,12 +287,10 @@ def _exiftool_gps(path):
 
 
 TOOLS = {
-    "ffmpeg": {"args": ["-version"], "brew": "ffmpeg",
-               "winget": "Gyan.FFmpeg", "apt": "ffmpeg"},
+    "ffmpeg": {"args": ["-version"], "brew": "ffmpeg", "winget": "Gyan.FFmpeg"},
     "adb": {"args": ["version"], "brew": "android-platform-tools",
-            "winget": "Google.PlatformTools", "apt": "adb"},
-    "exiftool": {"args": ["-ver"], "brew": "exiftool",
-                 "winget": "OliverBetz.ExifTool", "apt": "libimage-exiftool-perl"},
+            "winget": "Google.PlatformTools"},
+    "exiftool": {"args": ["-ver"], "brew": "exiftool", "winget": "OliverBetz.ExifTool"},
 }
 
 
@@ -391,7 +396,7 @@ def install_tool():
             return fail(f"没有找到 Homebrew，请手动安装：brew install {spec['brew']}")
         cmd = [brew, "install", spec["brew"]]
         manual = f"brew install {spec['brew']}"
-    elif sys.platform == "win32":
+    else:  # 只支持 macOS / Windows
         winget = _winget()
         if not winget:
             return fail(f"没有找到 winget，请手动安装：winget install --id {spec['winget']} -e")
@@ -399,8 +404,6 @@ def install_tool():
                "--scope", "user", "--silent",
                "--accept-package-agreements", "--accept-source-agreements"]
         manual = f"winget install --id {spec['winget']} -e"
-    else:
-        return fail(f"Linux 请手动安装：sudo apt install {spec['apt']}")
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
@@ -416,6 +419,42 @@ def install_tool():
     return jsonify({"ok": True, "path": path, "output": out})
 
 
+TORCH_JOB = {"running": False, "rc": None, "log": [], "t0": 0}
+
+
+@app.get("/api/torch")
+def torch_status():
+    j = TORCH_JOB
+    return jsonify({"ok": True, "installed": bootstrap.has(bootstrap.TORCH),
+                    "running": j["running"], "rc": j["rc"], "log": j["log"][-8:],
+                    "elapsed": int(time.time() - j["t0"]) if j["running"] else 0})
+
+
+@app.post("/api/torch/install")
+def torch_install():
+    """车辆自动检测是可选的（torch 等约 1GB），用户在网页上点了才装，后台跑 pip。"""
+    if TORCH_JOB["running"] or bootstrap.has(bootstrap.TORCH):
+        return torch_status()
+    TORCH_JOB.update(running=True, rc=None, log=[], t0=time.time())
+
+    def run():
+        rc = 1
+        try:
+            rc = bootstrap.pip_install(bootstrap.REQ_TORCH, log=TORCH_JOB["log"].append)
+        except Exception as e:
+            alog.exception("torch install failed")
+            TORCH_JOB["log"].append(str(e))
+        finally:
+            importlib.invalidate_caches()  # 不重启也能 import 新装的包
+            TORCH_JOB.update(running=False, rc=rc)
+        alog.info("torch install rc=%s", rc)
+        if rc == 0:
+            warmup()
+
+    threading.Thread(target=run, daemon=True).start()
+    return torch_status()
+
+
 @app.post("/api/browse_tool")
 def browse_tool():
     """本机应用：弹系统文件选择框拿完整路径（浏览器出于安全拿不到本地路径）。"""
@@ -426,15 +465,12 @@ def browse_tool():
             r = subprocess.run(["osascript", "-e",
                                 f'POSIX path of (choose file with prompt "{title}")'],
                                capture_output=True, text=True, timeout=300)
-        elif sys.platform == "win32":
+        else:  # Windows
             ps = ("Add-Type -AssemblyName System.Windows.Forms;"
                   "$d=New-Object System.Windows.Forms.OpenFileDialog;"
                   f"$d.Title='{title}';"
                   "if($d.ShowDialog() -eq 'OK'){Write-Output $d.FileName}")
             r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
-                               capture_output=True, text=True, timeout=300)
-        else:
-            r = subprocess.run(["zenity", "--file-selection", f"--title={title}"],
                                capture_output=True, text=True, timeout=300)
     except FileNotFoundError:
         return fail("系统没有可用的文件选择框，请直接输入路径")
@@ -1129,8 +1165,7 @@ def wsubmit():
 
 
 if __name__ == "__main__":
-    import threading
-    from vision import warmup
+    import webbrowser
 
     idle_min = int(os.environ.get("SHJJ_IDLE_EXIT_MIN", "30"))
 
@@ -1146,5 +1181,7 @@ if __name__ == "__main__":
     threading.Thread(target=warmup, daemon=True).start()  # 后台预热模型，第一次点黄线不卡
     alog.info("start %s python %s", sys.platform, sys.version.split()[0])
     threading.Thread(target=idle_watchdog, daemon=True).start()
-    app.run(host="127.0.0.1", port=int(os.environ.get("SHJJ_PORT", "8000")),
-            threaded=True)
+    port = int(os.environ.get("SHJJ_PORT", "8000"))
+    if not os.environ.get("SHJJ_NO_BROWSER"):
+        threading.Timer(1.0, webbrowser.open, [f"http://127.0.0.1:{port}"]).start()
+    app.run(host="127.0.0.1", port=port, threaded=True)

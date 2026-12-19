@@ -1,0 +1,6 @@
+# 可选：车辆自动检测（YOLO），装好约 1GB；不装也能用，只是按车牌找车或手动填车牌
+# 网页「设置」里可以一键安装，也可以手动：.venv/bin/pip install -r requirements-torch.txt
+torch==2.15.0
+torchvision==0.29.2
+ultralytics==8.4.242
+lap==0.5.14

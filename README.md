@@ -5,37 +5,40 @@
 
 ## 需要什么
 
-- Python 3.12–3.14（torch 2.15 有 3.15 的 wheel，但 onnxruntime 1.32 只到 3.14；Windows 实测 3.12，macOS 实测 3.13）
-- Windows 还需要 Microsoft Visual C++ 2015-2022 运行库（torch 依赖 msvcp140.dll）：
-  `winget install Microsoft.VCRedist.2015+.x64`，或从
-  <https://aka.ms/vs/17/release/vc_redist.x64.exe> 下载安装。
+- Python 3.12–3.14（onnxruntime 1.32 只到 3.14；Windows 实测 3.12，macOS 实测 3.13），从
+  <https://www.python.org/downloads/> 安装；Windows 安装时勾选 **Add python.exe to PATH**。
+  Python 的第三方依赖不用自己装，首次启动会自动装好。
 - ffmpeg（剪辑视频用）：`brew install ffmpeg` / `winget install ffmpeg`，或从
   <https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases> 下载 Windows 版，解压后把
   `ffmpeg.exe` 所在目录加进 PATH（也可以在网页「设置」里填完整路径）。
-- 车牌模型已放在 `models/hyperlpr3/`，不用另外下载。
+- 车牌模型已放在 `models/hyperlpr3/`（Apache-2.0），车辆检测模型 `models/yolov8n.pt`（Ultralytics，AGPL-3.0），都不用另外下载。
 - exiftool（可选，读取视频 GPS 用）：`brew install exiftool` / `winget install exiftool`，
   或从 <https://exiftool.org> 下载；也可以在设置里点「安装」（macOS 用 brew，Windows 用 winget）。
 - APP 通道需要随申办登录凭证 TGT，见下方「TGT 怎么来」。
 
 ## 安装与启动
 
-### macOS / Linux
+双击 `start.command`（macOS）或 `start.bat`（Windows），或在项目目录里运行：
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python app.py
+python3 app.py        # Windows：python app.py
 ```
 
-### Windows
+首次运行会自动创建 `.venv` 并安装 `requirements.txt`（约 100MB 下载，默认走清华镜像，失败退回
+PyPI；可用环境变量 `SHJJ_PIP_INDEX` 换源），装好后自动打开 <http://127.0.0.1:8000>。
+当前 `python3` 版本不对时（如 macOS 自带的 3.9），会自动找 Homebrew 等处装的 3.12–3.14。
+以后启动直接进 `.venv`，`requirements.txt` 有变化时自动补装。
 
-```bat
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python app.py
-```
+### 车辆自动检测（可选）
 
-首次安装执行前两条；以后启动只跑最后一条（`app.py`）。浏览器打开 <http://127.0.0.1:8000>。
+黄线处画面的车辆框用 YOLO 检测，依赖 torch 等约 1GB，默认不装。没装时按车牌找车（整帧找车牌，
+外扩成车框），找不到就照着画面手动填。需要时在「设置」或首次引导里点「安装」，后台装好即可用，
+不用重启；也可以手动 `.venv/bin/pip install -r requirements-torch.txt`。
+
+- Windows 上 torch 需要 Microsoft Visual C++ 2015-2022 运行库（msvcp140.dll）：
+  `winget install Microsoft.VCRedist.2015+.x64`，或从
+  <https://aka.ms/vs/17/release/vc_redist.x64.exe> 下载安装。
+- torch 下载约 140MB（macOS）/ 200MB（Windows），装好后约 1GB。
 
 ## 设置
 
@@ -67,6 +70,6 @@ TGT 只保存在本机 `config.json`，读取后自动写入，重启不用重�
 - 浏览器：Chrome / Edge / Safari / Firefox 现代桌面版。浏览器放不了 H.265/HEVC 时会按需转一份
   720p H.264 预览代理；能原生播放的浏览器（如 macOS 上的 Safari/Chrome）直接播放，不转码。
   最终提交的片段始终用原片重编码。
-- 系统：macOS（Apple 芯片自动用 GPU）、Windows / Linux（CPU 推理，偏慢）。
+- 系统：只支持 macOS（Apple 芯片自动用 GPU）和 Windows（CPU 推理，偏慢）。
 - 地图搜索用百度、瓦片用高德，需要联网并在国内使用。
 - 提交依赖官方接口，接口变动可能导致失败。

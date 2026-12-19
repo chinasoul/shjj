@@ -5,9 +5,5 @@ cos-python-sdk-v5==1.9.47
 numpy==2.5.5
 opencv-python==5.1.0.95
 onnxruntime==1.32.0
-torch==2.15.0
-torchvision==0.29.2
-ultralytics==8.4.242
-lap==0.5.14
 rapidocr-onnxruntime==1.2.3
 hyperlpr3==0.1.3

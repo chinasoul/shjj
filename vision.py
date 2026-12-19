@@ -13,6 +13,8 @@ import unicodedata
 import cv2
 import numpy as np
 
+from bootstrap import TORCH, has
+
 
 VEHICLE_CLS = [2, 3, 5, 7]  # car / motorcycle / bus / truck
 IMG_SZ = 960  # 640 会把 4K 行车记录仪近处的车压没（实测），960 够用且仍很快
@@ -52,7 +54,7 @@ def _torch():
 
 
 def _device():
-    if sys.platform != "darwin":  # MPS 只有 macOS 有，Windows/Linux 别为探测去碰 torch
+    if sys.platform != "darwin":  # MPS 只有 macOS 有，Windows 别为探测去碰 torch
         return "cpu"
     try:
         return "mps" if _torch().backends.mps.is_available() else "cpu"
@@ -65,7 +67,9 @@ def _model():
     if _MODEL is None:
         _torch()  # 先自己 import，失败时留下原始错误而不是 torch 的二次导入报错
         from ultralytics import YOLO
-        _MODEL = YOLO("yolov8n.pt")  # 首次运行自动下载 ~6MB
+        # 模型随仓库带在 models/（Ultralytics，AGPL-3.0），不用再从 GitHub 下载
+        import os
+        _MODEL = YOLO(os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "yolov8n.pt"))
     return _MODEL
 
 
@@ -147,7 +151,8 @@ def warmup():
     """启动时后台跑一遍，把模型加载和首帧推理的开销挪出用户等待。"""
     try:
         dummy = np.zeros((64, 64, 3), dtype=np.uint8)
-        _model().predict(dummy, imgsz=IMG_SZ, device=_device(), verbose=False)
+        if has(TORCH):  # 车辆检测是可选安装的
+            _model().predict(dummy, imgsz=IMG_SZ, device=_device(), verbose=False)
         _ocr()(dummy)
         if _lpr_available():
             _lpr()(dummy)
@@ -546,8 +551,13 @@ def probe_vehicles(path, t):
     img = _frames_at(path, [t]).get(t)
     if img is None:
         return {"frame": None, "w": w, "h": h, "vehicles": [], "watermark": None}
+    detector = has(TORCH)
+    if detector:
+        found = _detect(img)
+    else:  # 没装车辆检测（torch 可选）：整帧找车牌，车牌外扩一圈当车框，照样能点框读牌
+        found = [{"box": _around_plate(b, img.shape)} for _p, _s, b, _c in _lpr_plates(img)]
     uniq = []
-    for d in sorted(_detect(img), key=lambda d: -_area(d["box"])):
+    for d in sorted(found, key=lambda d: -_area(d["box"])):
         if all(_iou(d["box"], u["box"]) < 0.6 for u in uniq):
             uniq.append(d)
     # 每辆车顺手读一下车牌：读得出的排前面（贴边只剩半个车身的通常读不出）
@@ -561,7 +571,17 @@ def probe_vehicles(path, t):
             "plate": d["plate"], "conf": d["conf"]}
            for i, d in enumerate(uniq, 1)]
     wm = _watermark(path, t, img)
-    return {"frame": _jpeg(img), "w": w, "h": h, "vehicles": veh, "watermark": wm}
+    return {"frame": _jpeg(img), "w": w, "h": h, "vehicles": veh, "watermark": wm,
+            "detector": detector}
+
+
+def _around_plate(b, shape):
+    """车牌框外扩成大致的车尾框：左右各 1.5 个牌宽，上 5 个牌高、下 2 个牌高。"""
+    x1, y1, x2, y2 = b
+    pw, ph = x2 - x1, y2 - y1
+    h, w = shape[:2]
+    return [max(0, int(x1 - 1.5 * pw)), max(0, int(y1 - 5 * ph)),
+            min(w, int(x2 + 1.5 * pw)), min(h, int(y2 + 2 * ph))]
 
 
 def crop_box(path, box, t, height=160):

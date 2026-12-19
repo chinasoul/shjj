@@ -288,6 +288,9 @@
   .toolInput .installBtn { flex: 0 0 auto; }
   .toolRow { display: flex; align-items: center; gap: 6px; margin-top: 6px;
              font-size: 12px; color: var(--sub); }
+  .pip-log { margin: 6px 0 0; padding: 8px 10px; max-height: 140px; overflow: auto; border-radius: 8px;
+             background: #2b2722; color: #e8e2d6; font: 11px/1.5 ui-monospace, Menlo, monospace;
+             white-space: pre-wrap; word-break: break-all; }
   .hist-table { width: 100%; border-collapse: collapse; font-size: 12px; }
   .hist-table th, .hist-table td { border-bottom: 1px solid var(--line); padding: 6px 8px;
                                    text-align: left; vertical-align: top; }
@@ -450,7 +453,7 @@
 
     <aside id="probe">
       <div class="probe-title">车牌识别 <span id="probeTime" class="muted"></span>
-        <span class="muted">黄线处画面，默认选最大的车，可点其他框切换</span></div>
+        <span class="muted" id="probeHint">黄线处画面，默认选最大的车，可点其他框切换</span></div>
       <div id="probeWrap">
         <img id="probeFrame" alt="">
         <canvas id="probeBoxes"></canvas>
@@ -540,6 +543,7 @@
   <h2>设置</h2>
   <div id="cfgTools"></div>
   <div class="muted">安装会调用 brew / winget，失败就手动配置；留空用 PATH 里的同名命令。</div>
+  <div id="cfgTorch"></div>
   <label>百度地图 AK
     <input id="cfgAk" placeholder="留空用内置 key">
   </label>
@@ -676,6 +680,7 @@
     <h3>首次使用：检查依赖</h3>
     <div class="muted">已自动检测常见安装位置。找不到可以点「浏览」选择，或直接填路径；留空用 PATH 里的同名命令。</div>
     <div id="obTools"></div>
+    <div id="obTorch"></div>
     <div class="row" style="justify-content:flex-end">
       <button type="button" id="obDone" class="primary">不再显示</button>
     </div>
@@ -1250,8 +1255,12 @@ function renderProbe(j, t) {
   img.onload = drawProbeBoxes;
   img.src = j.frame || '';
   $('probeWrap').classList.toggle('has-frame', !!j.frame);
+  $('probeHint').textContent = j.detector === false
+    ? '黄线处画面，未装车辆检测，按车牌找车（设置里可安装）' : '黄线处画面，默认选最大的车，可点其他框切换';
   if (!j.vehicles.length) {
-    setStatus('这一帧没检测到车辆，拖一下黄线换个位置');
+    setStatus(j.detector === false
+      ? '这一帧没找到车牌：拖一下黄线换个位置，或照着画面手动填写'
+      : '这一帧没检测到车辆，拖一下黄线换个位置');
   } else {
     selectProbe(j.vehicles[0]);  // 默认选面积最大的一辆，想换就点别的白框
   }
@@ -1875,6 +1884,7 @@ async function loadCfg() {
     $('cfgLprInfo').textContent = '读取设置失败：' + e;
   }
   checkTools();
+  checkTorch();
 }
 function showSettings() {
   view = 'settings';
@@ -1921,10 +1931,58 @@ for (const [id, key] of Object.entries(CFG_FIELDS)) {
   });
 }
 
+/* ---- 可选：车辆自动检测（torch，约 1GB），用户点了才在后台装 ---- */
+const torchHtml = p => `<label>车辆自动检测（可选，约 1GB）</label>
+  <div class="muted">用 YOLO 自动框出画面里的车。不装也能用：会按车牌找车，找不到就照着画面手动填。</div>
+  <div class="toolRow"><span id="${p}TorchDot" class="dot"></span><span id="${p}TorchInfo">检测中…</span>
+    <button type="button" class="torchBtn" style="margin-left:auto">安装</button></div>
+  <pre id="${p}TorchLog" class="pip-log" hidden></pre>`;
+$('cfgTorch').innerHTML = torchHtml('cfg');
+$('obTorch').innerHTML = torchHtml('ob');
+let torchTimer = null, torchWasRunning = false;
+async function checkTorch() {
+  clearTimeout(torchTimer);
+  let j;
+  try { j = await parseJson(await F('/api/torch')); } catch (e) { return; }
+  if (!j.ok) return;
+  for (const p of ['cfg', 'ob']) {
+    $(p + 'TorchDot').className = 'dot' + (j.installed ? ' ok' : j.rc ? ' bad' : '');
+    $(p + 'TorchInfo').textContent = j.installed ? '已安装'
+      : j.running ? `安装中，已用 ${fmt(j.elapsed)}（下载约 1GB，耐心等）…`
+      : j.rc ? '安装失败，见下方日志；可以重试' : '未安装（可选）';
+    const btn = $(p + 'TorchInfo').parentElement.querySelector('.torchBtn');
+    btn.hidden = j.installed;
+    btn.disabled = j.running;
+    btn.textContent = j.rc ? '重试' : '安装';
+    const log = $(p + 'TorchLog');
+    log.hidden = !j.log.length || j.installed;
+    log.textContent = j.log.join('\n');
+    log.scrollTop = log.scrollHeight;
+  }
+  if (torchWasRunning && !j.running)
+    setStatus(j.installed ? '车辆自动检测已安装，拖一下黄线就能用' : '车辆自动检测安装失败，详情见设置页');
+  torchWasRunning = j.running;
+  if (j.running) torchTimer = setTimeout(checkTorch, 2000);
+}
+document.querySelectorAll('.torchBtn').forEach(btn => {
+  btn.onclick = async () => {
+    if (!confirm('将下载并安装 torch 等约 1GB 的组件，需要几分钟到十几分钟。继续吗？')) return;
+    btn.disabled = true;
+    try {
+      const j = await parseJson(await F('/api/torch/install', { method: 'POST' }));
+      setStatus(j.ok ? '开始安装车辆自动检测，可以继续使用，装好会提示' : '安装失败：' + j.error);
+    } catch (e) {
+      setStatus('安装失败：' + e);
+    }
+    checkTorch();
+  };
+});
+
 /* ---- 首次使用引导 ---- */
 function showOnboard() {
   $('onboardModal').style.display = 'flex';
   checkTools('ob');
+  checkTorch();
 }
 async function finishOnboard() {
   const body = { onboarded: '1' };
