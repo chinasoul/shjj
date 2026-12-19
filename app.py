@@ -456,7 +456,7 @@ def vcrt_install():
 
 @app.post("/api/extra/<name>/install")
 def extra_install(name):
-    """识别组件、车辆检测（torch 等）都按需安装：用户在网页上点了才装，后台跑 pip。"""
+    """识别组件按需安装：用户在网页上点了才装，后台跑 pip。"""
     if name not in EXTRA_JOBS:
         abort(404)
     job = EXTRA_JOBS[name]

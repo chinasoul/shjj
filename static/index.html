@@ -677,7 +677,7 @@
     <div class="ob-modes" role="radiogroup">
       <label class="ob-mode"><input type="radio" name="obMode" value="auto" checked>
         <b>推荐：自动识别</b>
-        <div class="muted">安装识别组件（下载约 260MB），拖黄线即可自动框出车辆、识别车牌、读取画面里的时间。</div>
+        <div class="muted">安装识别组件（下载约 100MB），拖黄线即可自动框出车辆、识别车牌、读取画面里的时间。</div>
       </label>
       <label class="ob-mode"><input type="radio" name="obMode" value="manual">
         <b>手动填写</b>
@@ -704,7 +704,6 @@
     <div class="sec">
       <div class="sec-title">识别</div>
       <div id="cfgOcr"></div>
-      <div id="cfgTorch"></div>
       <div id="cfgVcrt" hidden>
         <div class="toolRow"><span class="dot bad"></span><span id="cfgVcrtInfo">缺少 Microsoft VC++ 运行库：识别组件装好了也用不了</span>
           <button type="button" id="cfgVcrtBtn" style="margin-left:auto">安装运行库</button></div>
@@ -1307,17 +1306,8 @@ function renderProbe(j, t) {
   img.onload = drawProbeBoxes;
   img.src = j.frame || '';
   $('probeWrap').classList.toggle('has-frame', !!j.frame);
-  $('probeHint').textContent = j.detector_error ? '黄线处画面，车辆检测加载失败，先按车牌找车'
-    : j.detector === false ? '黄线处画面，未装车辆检测，按车牌找车（设置里可安装）'
-    : '黄线处画面，默认选最大的车，可点其他框切换';
-  if (j.detector_error && !detErrShown) {  // 原因（如缺 VC++ 运行库）只报一次，别每拖一下黄线都刷
-    detErrShown = true;
-    setStatus('车辆检测加载失败，先按车牌找车：' + j.detector_error);
-  }
   if (!j.vehicles.length) {
-    setStatus(j.detector === false
-      ? '这一帧没找到车牌：拖一下黄线换个位置，或照着画面手动填写'
-      : '这一帧没检测到车辆，拖一下黄线换个位置');
+    setStatus('这一帧没检测到车辆，拖一下黄线换个位置');
   } else {
     selectProbe(j.vehicles[0]);  // 默认选面积最大的一辆，想换就点别的白框
   }
@@ -2003,12 +1993,10 @@ for (const [id, key] of Object.entries(CFG_FIELDS)) {
   });
 }
 
-/* ---- 按需安装的组件：识别（下载约 100MB）、车辆自动检测（torch，约 160MB），用户点了才在后台装 ---- */
+/* ---- 按需安装的组件：识别（下载约 100MB），用户点了才在后台装 ---- */
 const EXTRAS = {
-  ocr: { title: '车牌/时间识别', size: '下载约 100MB',
-         desc: '黄线处读车牌、读画面水印填违法时间。不装也能剪辑和提交，只是车牌、时间要手动填。' },
-  torch: { title: '车辆自动检测', size: '下载约 160MB',
-           desc: '用 YOLO 自动框出画面里的车，4K 画面里远一点的车牌主要靠它才找得到。没装识别组件时会一起装上（共约 260MB）。' },
+  ocr: { title: '车辆/车牌/时间识别', size: '下载约 100MB',
+         desc: '黄线处自动框出车辆、读车牌、读画面水印填违法时间。不装也能剪辑和提交，只是车牌、时间要手动填。' },
 };
 const extraCap = n => n[0].toUpperCase() + n.slice(1);
 for (const [n, x] of Object.entries(EXTRAS)) {
@@ -2026,7 +2014,7 @@ async function checkExtra(n) {
   try { j = await parseJson(await F('/api/extra/' + n)); } catch (e) { return; }
   if (!j.ok) return;
   const x = EXTRAS[n], id = 'cfg' + extraCap(n);
-  // Windows 缺 VC++ 运行库时 onnxruntime / torch 都加载不了：组件在装或装好了就提醒一次
+  // Windows 缺 VC++ 运行库时 onnxruntime 加载不了：组件在装或装好了就提醒一次
   $('cfgVcrt').hidden = j.vcrt_ok !== false;
   if (j.vcrt_ok === false && (j.installed || j.running) && !vcrtWarned) {
     vcrtWarned = true;
@@ -2046,7 +2034,6 @@ async function checkExtra(n) {
   log.scrollTop = log.scrollHeight;
   if (extraWasRunning[n] && !j.running) {
     setStatus(j.installed ? `${x.title}已安装，拖一下黄线就能用` : `${x.title}安装失败，详情见「设置」`);
-    if (n === 'torch') checkExtra('ocr');  // 识别组件是跟着一起装的
   }
   extraWasRunning[n] = j.running;
   if (j.running) extraTimer[n] = setTimeout(() => checkExtra(n), 2000);
@@ -2062,13 +2049,13 @@ async function installExtra(n, ask = true) {
   } catch (e) {
     setStatus('安装失败：' + e);
   }
-  checkExtras();  // 车辆检测会连带装上识别组件
+  checkExtras();
 }
 document.querySelectorAll('.extraBtn').forEach(btn => {
   btn.onclick = () => installExtra(btn.dataset.extra);
 });
 // 识别接口回 need=ocr：组件没装。每次打开页面只提示一次，别每拖一下黄线都刷
-let ocrAsked = false, detErrShown = false, vcrtWarned = false, obMode = '';  // obMode：引导里选的 auto / manual
+let ocrAsked = false, vcrtWarned = false, obMode = '';  // obMode：引导里选的 auto / manual
 $('cfgVcrtBtn').onclick = async () => {
   $('cfgVcrtBtn').disabled = true;
   $('cfgVcrtInfo').textContent = '安装中，请在弹出的管理员确认里点「是」…';
@@ -2090,7 +2077,7 @@ function offerOcr(j) {
   if (j.need !== 'ocr') return false;
   if (ocrAsked) return true;
   ocrAsked = true;
-  if (extraWasRunning.ocr || extraWasRunning.torch) setStatus('识别组件正在后台安装，装好会提示');
+  if (extraWasRunning.ocr) setStatus('识别组件正在后台安装，装好会提示');
   else if (obMode === 'manual') setStatus('已选手动填写：车牌、时间请手动填；要自动识别，可在「设置」里安装识别组件');
   else installExtra('ocr');
   return true;
@@ -2114,8 +2101,8 @@ async function finishOnboard() {
   }
   $('onboardModal').style.display = 'none';
   checkTools();
-  // 推荐装车辆检测：它连带装识别组件（requirements-torch.txt 引了 ocr）；已经装过的，后端直接返回已安装
-  if (obMode === 'auto') installExtra('torch', false);
+  // 推荐：在后台装识别组件（含车辆检测）；已经装过的，后端直接返回已安装
+  if (obMode === 'auto') installExtra('ocr', false);
   // ffmpeg 剪辑必需，两种模式都要：没找到就在后台装（brew / winget），装完消息里提示
   try {
     const t = await parseJson(await F('/api/check_tools'));

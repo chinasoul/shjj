@@ -8,7 +8,6 @@ reports/
 work/
 apk/
 *.pt
-!models/yolov8n.pt
 config.json
 address.json
 *.log

@@ -1,12 +1,11 @@
-"""视频辅助识别：车辆跟踪、车牌 OCR、时间水印 OCR。
+"""视频辅助识别：车辆检测、车牌 OCR、时间水印 OCR。
 
-YOLO(n) + ByteTrack 给每辆车稳定 track_id；RapidOCR（PP-OCRv4 onnx）读车牌子图和水印。
+YOLOv8n（导出成 onnx，用 onnxruntime 跑）找车；HyperLPR3 读车牌；RapidOCR（PP-OCR onnx）读水印。
 所有结果都只是候选，必须由用户确认。
 """
 import base64
 import logging
 import re
-import sys
 import threading
 import unicodedata
 
@@ -16,7 +15,7 @@ try:  # 识别组件是按需安装的（requirements-ocr.txt），没装时本�
 except ImportError:
     cv2 = np = None
 
-from bootstrap import OCR, TORCH, has, vcrt_ok
+from bootstrap import OCR, has, vcrt_ok
 
 
 class MissingOCR(RuntimeError):
@@ -42,7 +41,7 @@ def _need():
 
 VEHICLE_CLS = [2, 3, 5, 7]  # car / motorcycle / bus / truck
 IMG_SZ = 960  # 640 会把 4K 行车记录仪近处的车压没（实测），960 够用且仍很快
-_MODEL = None
+_YOLO = None
 _OCR = None
 _LPR = None
 _YOLO_LOCK = threading.Lock()  # Flask 多线程下模型不能并发推理
@@ -50,51 +49,20 @@ _OCR_LOCK = threading.Lock()
 _LPR_LOCK = threading.Lock()
 
 
-_TORCH_ERR = None
+def _yolo():
+    """YOLOv8n 车辆检测，模型随仓库带在 models/（Ultralytics，AGPL-3.0）。
 
-
-def _torch():
-    """只 import 一次 torch；失败就把原始错误留住。
-
-    torch 只允许初始化一次：第一次 import 失败后，再 import 只会报
-    “can only be initialized once per process”，把真正的错误（Windows 上常见是
-    缺 VC++ 运行库导致 DLL 加载失败）盖掉。
+    由 yolov8n.pt 用 ultralytics 8.4 导出：export(format="onnx", imgsz=960, dynamic=True, simplify=True,
+    opset=17)。不用 torch，省下约 160MB 依赖；结果和 ultralytics predict 逐框一致（Mac/Windows 实测）。
     """
-    global _TORCH_ERR
-    if _TORCH_ERR is not None:
-        raise _TORCH_ERR
-    try:
-        import torch
-        return torch
-    except Exception as e:
-        err = e
-        if "WinError 126" in str(e) or "DLL load failed" in str(e):
-            err = RuntimeError(
-                f"{e}\nWindows 上通常是缺 VC++ 运行库（msvcp140.dll）："
-                "装 Microsoft Visual C++ 2015-2022 x64 后重启本程序")
-            err.__cause__ = e
-        _TORCH_ERR = err
-        raise err
-
-
-def _device():
-    if sys.platform != "darwin":  # MPS 只有 macOS 有，Windows 别为探测去碰 torch
-        return "cpu"
-    try:
-        return "mps" if _torch().backends.mps.is_available() else "cpu"
-    except Exception:
-        return "cpu"
-
-
-def _model():
-    global _MODEL
-    if _MODEL is None:
-        _torch()  # 先自己 import，失败时留下原始错误而不是 torch 的二次导入报错
-        from ultralytics import YOLO
-        # 模型随仓库带在 models/（Ultralytics，AGPL-3.0），不用再从 GitHub 下载
+    global _YOLO
+    if _YOLO is None:
         import os
-        _MODEL = YOLO(os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "yolov8n.pt"))
-    return _MODEL
+        import onnxruntime as ort
+        _YOLO = ort.InferenceSession(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "yolov8n.onnx"),
+            providers=["CPUExecutionProvider"])
+    return _YOLO
 
 
 def _ocr():
@@ -178,8 +146,7 @@ def warmup():
     try:
         _need()
         dummy = np.zeros((64, 64, 3), dtype=np.uint8)
-        if has(TORCH):  # 车辆检测是可选安装的
-            _model().predict(dummy, imgsz=IMG_SZ, device=_device(), verbose=False)
+        _detect(dummy)
         _ocr()(dummy)
         if _lpr_available():
             _lpr()(dummy)
@@ -195,40 +162,6 @@ def video_info(path):
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     cap.release()
     return fps, w, h
-
-
-def _track(path, max_fps, device):
-    fps, w, h = video_info(path)
-    stride = max(1, int(round(fps / max_fps)))
-    frames = []
-    with _YOLO_LOCK:
-        for i, r in enumerate(_model().track(
-                source=path, stream=True, vid_stride=stride, persist=True,
-                conf=0.3, classes=VEHICLE_CLS, tracker="bytetrack.yaml",
-                imgsz=IMG_SZ, device=device, verbose=False)):
-            boxes = []
-            if r.boxes is not None and r.boxes.id is not None:
-                xyxy = r.boxes.xyxy.cpu().numpy()
-                cls = r.boxes.cls.cpu().numpy()
-                ids = r.boxes.id.cpu().numpy()
-                fh = r.orig_shape[0]
-                for (x1, y1, x2, y2), c, tid in zip(xyxy, cls, ids):
-                    if int(y2) >= fh - 3:  # 本车引擎盖
-                        continue
-                    boxes.append({"id": int(tid), "cls": int(c),
-                                  "box": [int(x1), int(y1), int(x2), int(y2)]})
-            frames.append({"t": round(i * stride / fps, 2), "boxes": boxes})
-    return {"fps": round(fps, 2), "w": w, "h": h, "frames": frames}
-
-
-def track(path, max_fps=6):
-    """逐帧车辆框 + track_id，时间以片段内的秒计。"""
-    try:
-        return _track(path, max_fps, _device())
-    except Exception:
-        if _device() != "cpu":
-            return _track(path, max_fps, "cpu")
-        raise
 
 
 def _frames_at(path, times):
@@ -440,18 +373,6 @@ def _clahe(img):
     return cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
 
 
-def picks_for_track(frames, track_id, t=0.0, limit=5):
-    """该 track 的若干帧，偏向点击时刻、面积大的在前。"""
-    hits = []
-    for f in frames:
-        for b in f["boxes"]:
-            if b["id"] == track_id:
-                x1, y1, x2, y2 = b["box"]
-                hits.append((abs(f["t"] - t), -(x2 - x1) * (y2 - y1), f["t"], b["box"]))
-    hits.sort()
-    return [(h[2], h[3]) for h in hits[:limit]]
-
-
 def read_plate(path, picks, raw_out=None):
     """picks: [(秒, 车框)]，裁车 → OCR → 校验 → 多帧投票。
 
@@ -584,19 +505,47 @@ def _iou(a, b):
     return inter / union if union else 0
 
 
-def _detect(img, conf=0.2):
-    h = img.shape[0]
+def _letterbox(img):
+    """和 ultralytics LetterBox(auto=True) 一样：长边缩到 IMG_SZ，只补到 32 的倍数（16:9 → 960x544），灰边 114。"""
+    h, w = img.shape[:2]
+    r = min(IMG_SZ / h, IMG_SZ / w)
+    nw, nh = int(round(w * r)), int(round(h * r))
+    dw, dh = (IMG_SZ - nw) % 32 / 2, (IMG_SZ - nh) % 32 / 2
+    if (nw, nh) != (w, h):
+        img = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    top, left = int(round(dh - 0.1)), int(round(dw - 0.1))
+    img = cv2.copyMakeBorder(img, top, int(round(dh + 0.1)), left, int(round(dw + 0.1)),
+                             cv2.BORDER_CONSTANT, value=(114, 114, 114))
+    return img, r, left, top
+
+
+def _detect(img, conf=0.2, iou=0.5):
+    """找车。后处理照 ultralytics 8.4 predict：80 类里最高分那一类是车辆、且分数过 conf 才留，
+    按类别 NMS；iou=0.5 是它 predict 的默认值（0.7 是 val 用的，用错会多出重叠框）。"""
+    h, w = img.shape[:2]
+    lb, r, left, top = _letterbox(img)
+    x = np.ascontiguousarray(lb[:, :, ::-1].transpose(2, 0, 1))[None].astype(np.float32) / 255.0
     with _YOLO_LOCK:
-        r = _model().predict(img, conf=conf, classes=VEHICLE_CLS, imgsz=IMG_SZ,
-                             device=_device(), verbose=False)[0]
+        s = _yolo()
+        pred = s.run(None, {s.get_inputs()[0].name: x})[0][0].T  # (N, 84)：cx, cy, w, h + 80 类分数
+    cls = pred[:, 4:].argmax(1)
+    score = pred[np.arange(len(cls)), 4 + cls]
+    keep = (score > conf) & np.isin(cls, VEHICLE_CLS)
+    b, score, cls = pred[keep, :4], score[keep], cls[keep]
+    if not len(b):
+        return []
+    xyxy = np.c_[b[:, :2] - b[:, 2:] / 2, b[:, :2] + b[:, 2:] / 2]
+    off = xyxy + (cls * 7680)[:, None]  # 每类加个大偏移，不同类的框互不压制
+    idx = np.array(cv2.dnn.NMSBoxes(np.c_[off[:, :2], off[:, 2:] - off[:, :2]].tolist(),
+                                    score.tolist(), conf, iou, top_k=1000)).reshape(-1)
     out = []
-    if r.boxes is not None:
-        for (x1, y1, x2, y2), c in zip(r.boxes.xyxy.cpu().numpy(),
-                                       r.boxes.cls.cpu().numpy()):
-            box = [int(x1), int(y1), int(x2), int(y2)]
-            if box[3] >= h - 3:  # 贴底边的是本车引擎盖
-                continue
-            out.append({"cls": int(c), "box": box})
+    for i in idx[np.argsort(-score[idx])]:
+        x1, y1, x2, y2 = xyxy[i]
+        box = [int(np.clip((x1 - left) / r, 0, w)), int(np.clip((y1 - top) / r, 0, h)),
+               int(np.clip((x2 - left) / r, 0, w)), int(np.clip((y2 - top) / r, 0, h))]
+        if box[3] >= h - 3:  # 贴底边的是本车引擎盖
+            continue
+        out.append({"cls": int(cls[i]), "box": box})
     return out
 
 
@@ -610,17 +559,8 @@ def probe_vehicles(path, t):
     img = _frames_at(path, [t]).get(t)
     if img is None:
         return {"frame": None, "w": w, "h": h, "vehicles": [], "watermark": None}
-    detector, det_err, found = has(TORCH), None, None
-    if detector:
-        try:
-            found = _detect(img)
-        except Exception as e:  # 装了但加载不了（Windows 缺 VC++ 运行库最常见），退回按车牌找车
-            logging.getLogger("app").exception("vehicle detector failed")
-            detector, det_err = False, str(e)
-    if found is None:  # 没装车辆检测：整帧找车牌，车牌外扩一圈当车框，照样能点框读牌
-        found = [{"box": _around_plate(b, img.shape)} for _p, _s, b, _c in _lpr_plates(img)]
     uniq = []
-    for d in sorted(found, key=lambda d: -_area(d["box"])):
+    for d in sorted(_detect(img), key=lambda d: -_area(d["box"])):
         if all(_iou(d["box"], u["box"]) < 0.6 for u in uniq):
             uniq.append(d)
     # 每辆车顺手读一下车牌：读得出的排前面（贴边只剩半个车身的通常读不出）
@@ -634,17 +574,7 @@ def probe_vehicles(path, t):
             "plate": d["plate"], "conf": d["conf"]}
            for i, d in enumerate(uniq, 1)]
     wm = _watermark(path, t, img)
-    return {"frame": _jpeg(img), "w": w, "h": h, "vehicles": veh, "watermark": wm,
-            "detector": detector, "detector_error": det_err}
-
-
-def _around_plate(b, shape):
-    """车牌框外扩成大致的车尾框：左右各 1.5 个牌宽，上 5 个牌高、下 2 个牌高。"""
-    x1, y1, x2, y2 = b
-    pw, ph = x2 - x1, y2 - y1
-    h, w = shape[:2]
-    return [max(0, int(x1 - 1.5 * pw)), max(0, int(y1 - 5 * ph)),
-            min(w, int(x2 + 1.5 * pw)), min(h, int(y2 + 2 * ph))]
+    return {"frame": _jpeg(img), "w": w, "h": h, "vehicles": veh, "watermark": wm}
 
 
 def crop_box(path, box, t, height=160):

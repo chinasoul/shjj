@@ -12,7 +12,7 @@
   `brew install ffmpeg` / `winget install ffmpeg`，或从
   <https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases> 下载 Windows 版，解压后把
   `ffmpeg.exe` 所在目录加进 PATH（也可以在网页「设置」里填完整路径）。
-- 车牌模型已放在 `models/hyperlpr3/`（Apache-2.0），车辆检测模型 `models/yolov8n.pt`（Ultralytics，AGPL-3.0），都不用另外下载。
+- 车牌模型已放在 `models/hyperlpr3/`（Apache-2.0），车辆检测模型 `models/yolov8n.onnx`（Ultralytics YOLOv8n 导出，AGPL-3.0），都不用另外下载。
 - exiftool（可选，读取视频 GPS 用）：`brew install exiftool` / `winget install exiftool`，
   或从 <https://exiftool.org> 下载；也可以在设置里点「安装」（macOS 用 brew，Windows 用 winget）。
 - APP 通道需要随申办登录凭证 TGT，见下方「TGT 怎么来」。
@@ -30,20 +30,14 @@ PyPI；可用环境变量 `SHJJ_PIP_INDEX` 换源），装好后自动打开 <ht
 当前 `python3` 版本不对时（如 macOS 自带的 3.9），会自动找 Homebrew 等处装的 3.12–3.14。
 以后启动直接进 `.venv`，`requirements.txt` 有变化时自动补装。
 
-### 车牌/时间识别（按需）
+### 车辆/车牌/时间识别（按需）
 
-黄线处读车牌、读画面水印填违法时间，依赖 opencv、onnxruntime 等（下载约 100MB），首次启动不装。
+黄线处自动框出车辆、读车牌、读画面水印填违法时间，依赖 opencv、onnxruntime 等（下载约 100MB），首次启动不装。
+车辆检测用 YOLOv8n，导出成 onnx 用 onnxruntime 跑，不需要 torch。
 首次启动的引导里选「推荐」会自动安装；选「手动」的，以后可以在「设置」里点「安装」，装好即可用，不用重启；
 手动安装：`.venv/bin/pip install -r requirements-ocr.txt`。不装也能剪辑和提交，车牌、时间手动填。
 
-### 车辆自动检测（推荐）
-
-黄线处画面的车辆框用 YOLO 检测，依赖 torch 等（下载约 160MB），首次引导里选「推荐」会和识别组件一起装（共约 260MB）。
-4K 画面里远一点的车牌主要靠它才找得到。没装时按车牌找车（整帧找车牌，
-外扩成车框），找不到就照着画面手动填。需要时在「设置」里点「安装」，后台装好即可用，
-不用重启；也可以手动 `.venv/bin/pip install -r requirements-torch.txt`（会连带装上识别组件）。
-
-- Windows 上识别组件（onnxruntime）和 torch 都需要 Microsoft Visual C++ 2015-2022 运行库（msvcp140.dll），
+- Windows 上识别组件（onnxruntime）需要 Microsoft Visual C++ 2015-2022 运行库（msvcp140.dll），
   缺了识别整个用不了。网页会提示，并可在「设置」里点「安装运行库」（会弹管理员确认），或手动
   `winget install Microsoft.VCRedist.2015+.x64`，或从 <https://aka.ms/vs/17/release/vc_redist.x64.exe>
   下载安装；装好后重启本程序。

@@ -14,15 +14,13 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 VENV = os.path.join(ROOT, ".venv")
 REQ = os.path.join(ROOT, "requirements.txt")
 REQ_OCR = os.path.join(ROOT, "requirements-ocr.txt")
-REQ_TORCH = os.path.join(ROOT, "requirements-torch.txt")
 STAMP = os.path.join(VENV, ".shjj-requirements")  # 装好时 requirements.txt 的摘要，变了就补装
 MIN, MAX = (3, 12), (3, 14)  # onnxruntime 1.32 只到 3.14
-# 国内直连 PyPI 很慢（torch 上百 MB），默认走清华镜像，失败再退回 pip 默认源
+# 国内直连 PyPI 很慢（识别组件上百 MB），默认走清华镜像，失败再退回 pip 默认源
 INDEX = os.environ.get("SHJJ_PIP_INDEX", "https://pypi.tuna.tsinghua.edu.cn/simple")
 CORE = ("flask", "requests", "cryptography", "qcloud_cos")
-OCR = ("numpy", "cv2", "onnxruntime", "rapidocr_onnxruntime", "hyperlpr3")  # 按需：车牌/时间识别
-TORCH = ("torch", "torchvision", "ultralytics", "lap")  # 可选：车辆自动检测
-EXTRAS = {"ocr": (OCR, REQ_OCR), "torch": (TORCH, REQ_TORCH)}  # 网页里按需安装的组件
+OCR = ("numpy", "cv2", "onnxruntime", "rapidocr_onnxruntime", "hyperlpr3")  # 按需：车辆检测、车牌/时间识别
+EXTRAS = {"ocr": (OCR, REQ_OCR)}  # 网页里按需安装的组件
 
 
 def has(mods):
@@ -30,7 +28,7 @@ def has(mods):
 
 
 def vcrt_ok():
-    """Windows 上 onnxruntime 和 torch 都要 VC++ 运行库（msvcp140.dll），Python 自己不带；缺了只报 DLL 加载失败。"""
+    """Windows 上 onnxruntime 要 VC++ 运行库（msvcp140.dll），Python 自己不带；缺了只报 DLL 加载失败。"""
     if os.name != "nt":
         return True
     import ctypes
