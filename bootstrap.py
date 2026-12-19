@@ -13,14 +13,16 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 VENV = os.path.join(ROOT, ".venv")
 REQ = os.path.join(ROOT, "requirements.txt")
+REQ_OCR = os.path.join(ROOT, "requirements-ocr.txt")
 REQ_TORCH = os.path.join(ROOT, "requirements-torch.txt")
 STAMP = os.path.join(VENV, ".shjj-requirements")  # 装好时 requirements.txt 的摘要，变了就补装
 MIN, MAX = (3, 12), (3, 14)  # onnxruntime 1.32 只到 3.14
 # 国内直连 PyPI 很慢（torch 上百 MB），默认走清华镜像，失败再退回 pip 默认源
 INDEX = os.environ.get("SHJJ_PIP_INDEX", "https://pypi.tuna.tsinghua.edu.cn/simple")
-CORE = ("flask", "requests", "cryptography", "qcloud_cos", "numpy", "cv2",
-        "onnxruntime", "rapidocr_onnxruntime", "hyperlpr3")
+CORE = ("flask", "requests", "cryptography", "qcloud_cos")
+OCR = ("numpy", "cv2", "onnxruntime", "rapidocr_onnxruntime", "hyperlpr3")  # 按需：车牌/时间识别
 TORCH = ("torch", "torchvision", "ultralytics", "lap")  # 可选：车辆自动检测
+EXTRAS = {"ocr": (OCR, REQ_OCR), "torch": (TORCH, REQ_TORCH)}  # 网页里按需安装的组件
 
 
 def has(mods):
@@ -120,7 +122,7 @@ def ensure():
     stamp = open(STAMP).read().strip() if os.path.exists(STAMP) else ""
     if has(CORE) and stamp == _req_hash():
         return
-    print("安装依赖（约 100MB 下载，首次需要几分钟）…", flush=True)
+    print("安装依赖（约 10MB 下载）…", flush=True)
     if pip_install(REQ) != 0:
         _die("依赖安装失败：检查网络后重新运行。也可以手动安装：\n  %s -m pip install -r %s"
              % (sys.executable, REQ))

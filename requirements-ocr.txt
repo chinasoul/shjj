@@ -1,0 +1,7 @@
+# 按需：车牌/水印时间识别，下载约 100MB；不装也能剪辑和提交，只是车牌、违法时间要手动填
+# 网页「设置」里可以一键安装，也可以手动：.venv/bin/pip install -r requirements-ocr.txt
+numpy==2.5.5
+opencv-python==5.1.0.95
+onnxruntime==1.32.0
+rapidocr-onnxruntime==1.2.3
+hyperlpr3==0.1.3

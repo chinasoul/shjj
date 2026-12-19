@@ -118,6 +118,8 @@
   .grid label { display: flex; flex-direction: column; gap: 6px; color: var(--sub); font-size: 12px; min-width: 0; }
   .sec > label { display: block; color: var(--sub); font-size: 12px; }
   .sec > label textarea { margin-top: 6px; font-size: 14px; }
+  .cfg .sec > label { font-size: inherit; }  /* 设置里的字段和工具路径同一字号，别套举报表单的小字 */
+  .cfg .sec-title + * > label:first-child, .cfg .sec-title + label { margin-top: 0; }
   .muted { color: var(--mute); font-size: 12px; margin-top: 4px; }
   .warn { color: var(--red); font-size: 12px; }
   .local-tip { color: #a16207; font-size: 12px; font-weight: normal; margin-left: 8px; }
@@ -210,6 +212,12 @@
   .modal-box { background: #fff; border-radius: 14px; padding: 22px; width: min(520px, 92vw);
                max-height: 86vh; overflow: auto; box-shadow: 0 16px 48px #0000004d; }
   .modal-box h3 { margin: 0 0 14px; font-size: 16px; }
+  .ob-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  /* 弹窗也带 .cfg，选择器要压过后面的 .cfg label / .cfg input */
+  .ob-modes .ob-mode { display: block; margin: 0; padding: 14px 16px; border: 2px solid var(--line2);
+                       border-radius: 12px; cursor: pointer; color: var(--text); }
+  .ob-modes .ob-mode:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+  .ob-modes .ob-mode input[type=radio] { width: auto; margin: 0 6px 0 0; vertical-align: -2px; }
   .sfjc-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
   .sfjc-item { padding: 8px 0; border: 1px solid var(--line2); border-radius: 6px; background: #fff; color: var(--text); }
   .sfjc-item.active, .sfjc-item.active:hover { background: var(--brand); color: #fff; border-color: var(--brand); }
@@ -543,26 +551,6 @@
 
 </div>
 
-<section class="card cfg" id="cfgPanel" style="display:none;max-width:640px">
-  <h2>设置</h2>
-  <div id="cfgTools"></div>
-  <div class="muted">安装会调用 brew / winget，失败就手动配置；留空用 PATH 里的同名命令。</div>
-  <div id="cfgTorch"></div>
-  <label>百度地图 AK
-    <input id="cfgAk" placeholder="留空用内置 key">
-  </label>
-  <div class="muted">地址搜索和反查用，内置 key 是随申办地址控件的，量大可能被限流。</div>
-  <label>高德 Web服务 key
-    <input id="cfgAmap" placeholder="可选：地址里的 POI 和方位改用高德查（和官方一致），不填用内置百度">
-  </label>
-  <div class="muted">在高德控制台给应用添加「Web服务」类型的 key；JS API 类型的 key 在这里用不了。</div>
-  <label>车牌识别模型目录
-    <input id="cfgLpr" placeholder="留空用仓库 models/hyperlpr3">
-  </label>
-  <div class="muted" id="cfgLprInfo">目录下需有 20230229/onnx/ 四个模型文件。</div>
-  <div class="muted" style="margin-top:12px">修改会自动保存。</div>
-</section>
-
 <div id="histPanel" style="display:none">
 <section class="card">
   <h2>网页平台记录 <span id="whistTotal" class="muted"></span></h2>
@@ -680,13 +668,58 @@
 
 <!-- 首次使用引导 -->
 <div id="onboardModal" class="modal">
-  <div class="modal-box cfg">
-    <h3>首次使用：检查依赖</h3>
-    <div class="muted">已自动检测常见安装位置。找不到可以点「浏览」选择，或直接填路径；留空用 PATH 里的同名命令。</div>
+  <div class="modal-box cfg" style="width:min(620px,92vw)">
+    <h3>首次使用：选择使用方式</h3>
+    <div class="ob-modes" role="radiogroup">
+      <label class="ob-mode"><input type="radio" name="obMode" value="auto" checked>
+        <b>推荐：自动识别</b>
+        <div class="muted">安装识别组件（下载约 260MB），拖黄线即可自动框出车辆、识别车牌、读取画面里的时间。</div>
+      </label>
+      <label class="ob-mode"><input type="radio" name="obMode" value="manual">
+        <b>手动填写</b>
+        <div class="muted">不安装识别组件，车牌、违法时间等信息手动填写。以后可以在「设置」里再安装。</div>
+      </label>
+    </div>
+    <div class="muted" style="margin-top:14px">已自动检测常见安装位置。找不到可以点「浏览」选择，或直接填路径；留空用 PATH 里的同名命令。</div>
     <div id="obTools"></div>
-    <div id="obTorch"></div>
     <div class="row" style="justify-content:flex-end">
-      <button type="button" id="obDone" class="primary">不再显示</button>
+      <button type="button" id="obDone" class="primary">开始使用</button>
+    </div>
+  </div>
+</div>
+
+<!-- 设置 -->
+<div id="cfgModal" class="modal">
+  <div class="modal-box cfg" style="width:min(680px,92vw)">
+    <h3>设置</h3>
+    <div class="sec">
+      <div class="sec-title">外部工具</div>
+      <div id="cfgTools"></div>
+      <div class="muted">安装会调用 brew / winget，失败就手动配置；留空用 PATH 里的同名命令。</div>
+    </div>
+    <div class="sec">
+      <div class="sec-title">识别</div>
+      <div id="cfgOcr"></div>
+      <div id="cfgTorch"></div>
+      <label>车牌识别模型目录
+        <input id="cfgLpr" placeholder="留空用仓库 models/hyperlpr3">
+      </label>
+      <div class="muted" id="cfgLprInfo">目录下需有 20230229/onnx/ 四个模型文件。</div>
+    </div>
+    <div class="sec">
+      <div class="sec-title">地图</div>
+      <label>百度地图 AK
+        <input id="cfgAk" placeholder="留空用内置 key">
+      </label>
+      <div class="muted">地址搜索和反查用，内置 key 是随申办地址控件的，量大可能被限流。</div>
+      <label>高德 Web服务 key
+        <input id="cfgAmap" placeholder="可选：地址里的 POI 和方位改用高德查（和官方一致），不填用内置百度">
+      </label>
+      <div class="muted">在高德控制台给应用添加「Web服务」类型的 key；JS API 类型的 key 在这里用不了。</div>
+    </div>
+    <div class="row" style="justify-content:space-between">
+      <span class="muted" style="margin:0">修改会自动保存。</span>
+      <button type="button" id="cfgClose">关闭</button>
     </div>
   </div>
 </div>
@@ -810,7 +843,7 @@ let selectedSfjc = '沪';
 let selectedJzProv = '沪';
 let selectedWfxw = '';
 let channel = localStorage.getItem('shjj_channel') || 'web';
-let view = 'report';  // 'report' | 'history' | 'settings'
+let view = 'report';  // 'report' | 'history' | 'archive'（设置是弹窗，不算页面）
 let webLoggedIn = false;
 let candidates = [];
 let selRoad = null;  // 选中的交警道路候选，提交时用它的 roadlist
@@ -1234,7 +1267,7 @@ async function probeNow() {
       body: JSON.stringify({ file_id: fileId, t }) });
     const j = await r.json();
     if (seq !== probeSeq) return;  // 黄线又动过，结果作废
-    if (!j.ok) { setStatus('画面分析失败：' + j.error); return; }
+    if (!j.ok) { if (!offerOcr(j)) setStatus('画面分析失败：' + j.error); return; }
     renderProbe(j, t);
   } catch (e) {
     if (seq === probeSeq) setStatus('画面分析异常：' + e);
@@ -1262,8 +1295,13 @@ function renderProbe(j, t) {
   img.onload = drawProbeBoxes;
   img.src = j.frame || '';
   $('probeWrap').classList.toggle('has-frame', !!j.frame);
-  $('probeHint').textContent = j.detector === false
-    ? '黄线处画面，未装车辆检测，按车牌找车（设置里可安装）' : '黄线处画面，默认选最大的车，可点其他框切换';
+  $('probeHint').textContent = j.detector_error ? '黄线处画面，车辆检测加载失败，先按车牌找车'
+    : j.detector === false ? '黄线处画面，未装车辆检测，按车牌找车（设置里可安装）'
+    : '黄线处画面，默认选最大的车，可点其他框切换';
+  if (j.detector_error && !detErrShown) {  // 原因（如缺 VC++ 运行库）只报一次，别每拖一下黄线都刷
+    detErrShown = true;
+    setStatus('车辆检测加载失败，先按车牌找车：' + j.detector_error);
+  }
   if (!j.vehicles.length) {
     setStatus(j.detector === false
       ? '这一帧没找到车牌：拖一下黄线换个位置，或照着画面手动填写'
@@ -1328,7 +1366,7 @@ async function pickProbe(v) {
     const r = await F('/api/plate_box', { method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ file_id: fileId, box: v.box, t: v.at }) });
     const j = await r.json();
-    if (!j.ok) { setStatus('车牌识别失败：' + j.error); return; }
+    if (!j.ok) { if (!offerOcr(j)) setStatus('车牌识别失败：' + j.error); return; }
     if (!j.candidates.length) {
       if (j.crop) setPlateCrops([j.crop]);
       const extra = (j.raw && j.raw.length) ? '\nOCR 读到：' + j.raw.join(' / ') : '';
@@ -1904,14 +1942,10 @@ async function loadCfg() {
     $('cfgLprInfo').textContent = '读取设置失败：' + e;
   }
   checkTools();
-  checkTorch();
+  checkExtras();
 }
-function showSettings() {
-  view = 'settings';
-  applyChannel();
-  loadCfg();
-}
-$('tabCfg').onclick = showSettings;
+$('tabCfg').onclick = () => { $('cfgModal').style.display = 'flex'; loadCfg(); };
+$('cfgClose').onclick = () => { $('cfgModal').style.display = 'none'; };
 document.querySelectorAll('.installBtn').forEach(btn => {
   btn.onclick = async () => {
     const prefix = btn.dataset.prefix || 'cfg';
@@ -1951,68 +1985,96 @@ for (const [id, key] of Object.entries(CFG_FIELDS)) {
   });
 }
 
-/* ---- 可选：车辆自动检测（torch，约 1GB），用户点了才在后台装 ---- */
-const torchHtml = p => `<label>车辆自动检测（可选，约 1GB）</label>
-  <div class="muted">用 YOLO 自动框出画面里的车。不装也能用：会按车牌找车，找不到就照着画面手动填。</div>
-  <div class="toolRow"><span id="${p}TorchDot" class="dot"></span><span id="${p}TorchInfo">检测中…</span>
-    <button type="button" class="torchBtn" style="margin-left:auto">安装</button></div>
-  <pre id="${p}TorchLog" class="pip-log" hidden></pre>`;
-$('cfgTorch').innerHTML = torchHtml('cfg');
-$('obTorch').innerHTML = torchHtml('ob');
-let torchTimer = null, torchWasRunning = false;
-async function checkTorch() {
-  clearTimeout(torchTimer);
-  let j;
-  try { j = await parseJson(await F('/api/torch')); } catch (e) { return; }
-  if (!j.ok) return;
-  for (const p of ['cfg', 'ob']) {
-    $(p + 'TorchDot').className = 'dot' + (j.installed ? ' ok' : j.rc ? ' bad' : '');
-    $(p + 'TorchInfo').textContent = j.installed ? '已安装'
-      : j.running ? `安装中，已用 ${fmt(j.elapsed)}（下载约 1GB，耐心等）…`
-      : j.rc ? '安装失败，见下方日志；可以重试' : '未安装（可选）';
-    const btn = $(p + 'TorchInfo').parentElement.querySelector('.torchBtn');
-    btn.hidden = j.installed;
-    btn.disabled = j.running;
-    btn.textContent = j.rc ? '重试' : '安装';
-    const log = $(p + 'TorchLog');
-    log.hidden = !j.log.length || j.installed;
-    log.textContent = j.log.join('\n');
-    log.scrollTop = log.scrollHeight;
-  }
-  if (torchWasRunning && !j.running)
-    setStatus(j.installed ? '车辆自动检测已安装，拖一下黄线就能用' : '车辆自动检测安装失败，详情见设置页');
-  torchWasRunning = j.running;
-  if (j.running) torchTimer = setTimeout(checkTorch, 2000);
+/* ---- 按需安装的组件：识别（下载约 100MB）、车辆自动检测（torch，约 160MB），用户点了才在后台装 ---- */
+const EXTRAS = {
+  ocr: { title: '车牌/时间识别', size: '下载约 100MB',
+         desc: '黄线处读车牌、读画面水印填违法时间。不装也能剪辑和提交，只是车牌、时间要手动填。' },
+  torch: { title: '车辆自动检测', size: '下载约 160MB',
+           desc: '用 YOLO 自动框出画面里的车，4K 画面里远一点的车牌主要靠它才找得到。没装识别组件时会一起装上（共约 260MB）。' },
+};
+const extraCap = n => n[0].toUpperCase() + n.slice(1);
+for (const [n, x] of Object.entries(EXTRAS)) {
+  const id = 'cfg' + extraCap(n);
+  $(id).innerHTML = `<label>${x.title}（可选，${x.size}）</label>
+    <div class="muted">${x.desc}</div>
+    <div class="toolRow"><span id="${id}Dot" class="dot"></span><span id="${id}Info">检测中…</span>
+      <button type="button" class="extraBtn" data-extra="${n}" style="margin-left:auto">安装</button></div>
+    <pre id="${id}Log" class="pip-log" hidden></pre>`;
 }
-document.querySelectorAll('.torchBtn').forEach(btn => {
-  btn.onclick = async () => {
-    if (!confirm('将下载并安装 torch 等约 1GB 的组件，需要几分钟到十几分钟。继续吗？')) return;
-    btn.disabled = true;
-    try {
-      const j = await parseJson(await F('/api/torch/install', { method: 'POST' }));
-      setStatus(j.ok ? '开始安装车辆自动检测，可以继续使用，装好会提示' : '安装失败：' + j.error);
-    } catch (e) {
-      setStatus('安装失败：' + e);
-    }
-    checkTorch();
-  };
+const extraTimer = {}, extraWasRunning = {};
+async function checkExtra(n) {
+  clearTimeout(extraTimer[n]);
+  let j;
+  try { j = await parseJson(await F('/api/extra/' + n)); } catch (e) { return; }
+  if (!j.ok) return;
+  const x = EXTRAS[n], id = 'cfg' + extraCap(n);
+  $(id + 'Dot').className = 'dot' + (j.installed ? ' ok' : j.rc ? ' bad' : '');
+  $(id + 'Info').textContent = j.installed ? '已安装'
+    : j.running ? `安装中，已用 ${fmt(j.elapsed)}（${x.size}，耐心等）…`
+    : j.rc ? '安装失败，见下方日志；可以重试' : '未安装（可选）';
+  const btn = $(id).querySelector('.extraBtn');
+  btn.hidden = j.installed;
+  btn.disabled = j.running;
+  btn.textContent = j.rc ? '重试' : '安装';
+  const log = $(id + 'Log');
+  log.hidden = !j.log.length || j.installed;
+  log.textContent = j.log.join('\n');
+  log.scrollTop = log.scrollHeight;
+  if (extraWasRunning[n] && !j.running) {
+    setStatus(j.installed ? `${x.title}已安装，拖一下黄线就能用` : `${x.title}安装失败，详情见「设置」`);
+    if (n === 'torch') checkExtra('ocr');  // 识别组件是跟着一起装的
+  }
+  extraWasRunning[n] = j.running;
+  if (j.running) extraTimer[n] = setTimeout(() => checkExtra(n), 2000);
+}
+const checkExtras = () => Object.keys(EXTRAS).forEach(checkExtra);
+async function installExtra(n, ask = true) {
+  const x = EXTRAS[n];
+  if (ask && !confirm(`将下载并安装${x.title}组件（${x.size}），需要几分钟。继续吗？`)) return;
+  try {
+    const j = await parseJson(await F(`/api/extra/${n}/install`, { method: 'POST' }));
+    setStatus(!j.ok ? '安装失败：' + j.error
+      : j.installed ? `${x.title}已安装` : `开始安装${x.title}，可以继续使用，装好会提示`);
+  } catch (e) {
+    setStatus('安装失败：' + e);
+  }
+  checkExtras();  // 车辆检测会连带装上识别组件
+}
+document.querySelectorAll('.extraBtn').forEach(btn => {
+  btn.onclick = () => installExtra(btn.dataset.extra);
 });
+// 识别接口回 need=ocr：组件没装。每次打开页面只提示一次，别每拖一下黄线都刷
+let ocrAsked = false, detErrShown = false, obMode = '';  // obMode：引导里选的 auto / manual
+function offerOcr(j) {
+  if (j.need !== 'ocr') return false;
+  if (ocrAsked) return true;
+  ocrAsked = true;
+  if (extraWasRunning.ocr || extraWasRunning.torch) setStatus('识别组件正在后台安装，装好会提示');
+  else if (obMode === 'manual') setStatus('已选手动填写：车牌、时间请手动填；要自动识别，可在「设置」里安装识别组件');
+  else installExtra('ocr');
+  return true;
+}
 
 /* ---- 首次使用引导 ---- */
 function showOnboard() {
   $('onboardModal').style.display = 'flex';
   checkTools('ob');
-  checkTorch();
 }
 async function finishOnboard() {
-  const body = { onboarded: '1' };
+  obMode = document.querySelector('input[name=obMode]:checked').value;
+  const body = { onboarded: obMode };
   for (const k of ['ffmpeg', 'adb', 'exiftool']) body[k] = toolIds('ob', k).input.value.trim();
   try {
-    await F('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'},
-                             body: JSON.stringify(body) });
-  } catch (e) {}
+    const j = await parseJson(await F('/api/config', { method: 'POST',
+      headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) }));
+    if (!j.ok) return setStatus('保存失败：' + j.error);  // 没存上就别关，否则下次还会弹
+  } catch (e) {
+    return setStatus('保存失败：' + e);
+  }
   $('onboardModal').style.display = 'none';
   checkTools();
+  // 推荐装车辆检测：它连带装识别组件（requirements-torch.txt 引了 ocr）；已经装过的，后端直接返回已安装
+  if (obMode === 'auto') installExtra('torch', false);
 }
 $('obDone').onclick = finishOnboard;
 document.querySelectorAll('.browseBtn').forEach(btn => {
@@ -2160,13 +2222,10 @@ $('wLogout').onclick = async () => {
 };
 function applyChannel() {
   const web = channel === 'web';
-  const settings = view === 'settings', hist = view === 'history',
-        arch = view === 'archive';
+  const hist = view === 'history', arch = view === 'archive';
   $('reportView').style.display = view === 'report' ? '' : 'none';
-  $('cfgPanel').style.display = settings ? '' : 'none';
   $('histPanel').style.display = hist ? '' : 'none';
   $('archPanel').style.display = arch ? '' : 'none';
-  $('tabCfg').classList.toggle('active', settings);
   $('tabHist').classList.toggle('active', hist);
   $('tabArch').classList.toggle('active', arch);
   $('tabApp').classList.toggle('active', view === 'report' && !web);
@@ -2527,7 +2586,8 @@ checkTools();  // 页面加载就检查一次，ffmpeg 缺失时设置标签显�
   try {
     const c = await (await F('/api/config')).json();
     if (c.ok && c.tgt) setTgt(c.tgt);  // 上次保存的 TGT，重启浏览器也不用重填
-    if (c.ok && !c.onboarded) showOnboard();  // 每次启动都提示，点「不再显示」写入 config 后才永久关闭
+    if (c.ok) obMode = c.onboarded;
+    if (c.ok && !c.onboarded) showOnboard();  // 没选过使用方式就弹引导，必须选一个才能关
   } catch (e) {}
 })();
 
@@ -2694,6 +2754,7 @@ $('confirmSubmit').onclick = async () => {
 };
 
 document.querySelectorAll('.modal').forEach(m => {
+  if (m.id === 'onboardModal') return;  // 引导不能点遮罩跳过，必须选一个
   m.addEventListener('click', e => { if (e.target === m) m.style.display = 'none'; });
 });
 </script>

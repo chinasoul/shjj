@@ -24,21 +24,28 @@
 python3 app.py        # Windows：python app.py
 ```
 
-首次运行会自动创建 `.venv` 并安装 `requirements.txt`（约 100MB 下载，默认走清华镜像，失败退回
+首次运行会自动创建 `.venv` 并安装 `requirements.txt`（只含网页和提交，约 10MB 下载，默认走清华镜像，失败退回
 PyPI；可用环境变量 `SHJJ_PIP_INDEX` 换源），装好后自动打开 <http://127.0.0.1:8000>。
 当前 `python3` 版本不对时（如 macOS 自带的 3.9），会自动找 Homebrew 等处装的 3.12–3.14。
 以后启动直接进 `.venv`，`requirements.txt` 有变化时自动补装。
 
-### 车辆自动检测（可选）
+### 车牌/时间识别（按需）
 
-黄线处画面的车辆框用 YOLO 检测，依赖 torch 等约 1GB，默认不装。没装时按车牌找车（整帧找车牌，
-外扩成车框），找不到就照着画面手动填。需要时在「设置」或首次引导里点「安装」，后台装好即可用，
-不用重启；也可以手动 `.venv/bin/pip install -r requirements-torch.txt`。
+黄线处读车牌、读画面水印填违法时间，依赖 opencv、onnxruntime 等（下载约 100MB），首次启动不装。
+首次启动的引导里选「推荐」会自动安装；选「手动」的，以后可以在「设置」里点「安装」，装好即可用，不用重启；
+手动安装：`.venv/bin/pip install -r requirements-ocr.txt`。不装也能剪辑和提交，车牌、时间手动填。
+
+### 车辆自动检测（推荐）
+
+黄线处画面的车辆框用 YOLO 检测，依赖 torch 等（下载约 160MB），首次引导里选「推荐」会和识别组件一起装（共约 260MB）。
+4K 画面里远一点的车牌主要靠它才找得到。没装时按车牌找车（整帧找车牌，
+外扩成车框），找不到就照着画面手动填。需要时在「设置」里点「安装」，后台装好即可用，
+不用重启；也可以手动 `.venv/bin/pip install -r requirements-torch.txt`（会连带装上识别组件）。
 
 - Windows 上 torch 需要 Microsoft Visual C++ 2015-2022 运行库（msvcp140.dll）：
   `winget install Microsoft.VCRedist.2015+.x64`，或从
   <https://aka.ms/vs/17/release/vc_redist.x64.exe> 下载安装。
-- torch 下载约 140MB（macOS）/ 200MB（Windows），装好后约 1GB。
+- 装了但缺这个运行库时，torch 加载不了，会自动退回按车牌找车，并提示原因。
 
 ## 设置
 

@@ -32,7 +32,7 @@ from pick_address import (amap_candidates, convert, lmkj_post, nearby_address,
                           nearby_candidates, place, police_candidates, set_ak, set_amap_key)
 from shjj_report import (api, keygen, list_devices, pull_tgt, set_adb, upload_video,
                          history_list, history_stat, HISTORY_TABS)
-from vision import (crop_box, probe_vehicles,
+from vision import (MissingOCR, crop_box, probe_vehicles,
                     read_plate_at, read_time, set_lpr_dir, warmup, _lpr_available)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -419,40 +419,47 @@ def install_tool():
     return jsonify({"ok": True, "path": path, "output": out})
 
 
-TORCH_JOB = {"running": False, "rc": None, "log": [], "t0": 0}
+EXTRA_JOBS = {k: {"running": False, "rc": None, "log": [], "t0": 0} for k in bootstrap.EXTRAS}
 
 
-@app.get("/api/torch")
-def torch_status():
-    j = TORCH_JOB
-    return jsonify({"ok": True, "installed": bootstrap.has(bootstrap.TORCH),
+@app.get("/api/extra/<name>")
+def extra_status(name):
+    if name not in EXTRA_JOBS:
+        abort(404)
+    j = EXTRA_JOBS[name]
+    return jsonify({"ok": True, "installed": bootstrap.has(bootstrap.EXTRAS[name][0]),
                     "running": j["running"], "rc": j["rc"], "log": j["log"][-8:],
                     "elapsed": int(time.time() - j["t0"]) if j["running"] else 0})
 
 
-@app.post("/api/torch/install")
-def torch_install():
-    """车辆自动检测是可选的（torch 等约 1GB），用户在网页上点了才装，后台跑 pip。"""
-    if TORCH_JOB["running"] or bootstrap.has(bootstrap.TORCH):
-        return torch_status()
-    TORCH_JOB.update(running=True, rc=None, log=[], t0=time.time())
+@app.post("/api/extra/<name>/install")
+def extra_install(name):
+    """识别组件、车辆检测（torch 等）都按需安装：用户在网页上点了才装，后台跑 pip。"""
+    if name not in EXTRA_JOBS:
+        abort(404)
+    job = EXTRA_JOBS[name]
+    if job["running"] or bootstrap.has(bootstrap.EXTRAS[name][0]):
+        return extra_status(name)
+    if any(j["running"] for j in EXTRA_JOBS.values()):  # 两个 pip 同时写一个 .venv 会互相踩
+        return fail("另一个组件正在安装，装完再试")
+    job.update(running=True, rc=None, log=[], t0=time.time())
 
     def run():
         rc = 1
         try:
-            rc = bootstrap.pip_install(bootstrap.REQ_TORCH, log=TORCH_JOB["log"].append)
+            rc = bootstrap.pip_install(bootstrap.EXTRAS[name][1], log=job["log"].append)
         except Exception as e:
-            alog.exception("torch install failed")
-            TORCH_JOB["log"].append(str(e))
+            alog.exception("%s install failed", name)
+            job["log"].append(str(e))
         finally:
             importlib.invalidate_caches()  # 不重启也能 import 新装的包
-            TORCH_JOB.update(running=False, rc=rc)
-        alog.info("torch install rc=%s", rc)
+            job.update(running=False, rc=rc)
+        alog.info("%s install rc=%s", name, rc)
         if rc == 0:
             warmup()
 
     threading.Thread(target=run, daemon=True).start()
-    return torch_status()
+    return extra_status(name)
 
 
 @app.post("/api/browse_tool")
@@ -541,8 +548,10 @@ prune()  # 启动时顺手清掉过期的上传/片段
 
 
 def fail(msg, code=200, **extra):
+    if isinstance(msg, MissingOCR):  # 不是故障，前端据此提示安装识别组件
+        extra["need"] = "ocr"
     # 接口里 except 后 return fail(e) 的地方很多，统一在这里留一份带堆栈的日志
-    if isinstance(msg, BaseException):
+    elif isinstance(msg, BaseException):
         logging.getLogger("app").exception("api failed: %s", msg)
     return jsonify({"ok": False, "error": str(msg), **extra}), code
 

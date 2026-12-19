@@ -10,10 +10,27 @@ import sys
 import threading
 import unicodedata
 
-import cv2
-import numpy as np
+try:  # 识别组件是按需安装的（requirements-ocr.txt），没装时本模块也要能 import
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = np = None
 
-from bootstrap import TORCH, has
+from bootstrap import OCR, TORCH, has
+
+
+class MissingOCR(RuntimeError):
+    pass
+
+
+def _need():
+    """读画面前调用：识别组件没装就明确报错；刚在网页里装好的，不重启就绑定上。"""
+    global cv2, np
+    if not has(OCR):
+        raise MissingOCR("车牌/时间识别组件还没装：在「设置」里点「安装」（下载约 100MB）")
+    if cv2 is None:
+        import cv2
+        import numpy as np
 
 
 VEHICLE_CLS = [2, 3, 5, 7]  # car / motorcycle / bus / truck
@@ -149,7 +166,10 @@ def _lpr_plates(img):
 
 def warmup():
     """启动时后台跑一遍，把模型加载和首帧推理的开销挪出用户等待。"""
+    if not has(OCR):  # 识别组件还没装，等用户在网页里装好再预热
+        return
     try:
+        _need()
         dummy = np.zeros((64, 64, 3), dtype=np.uint8)
         if has(TORCH):  # 车辆检测是可选安装的
             _model().predict(dummy, imgsz=IMG_SZ, device=_device(), verbose=False)
@@ -161,6 +181,7 @@ def warmup():
 
 
 def video_info(path):
+    _need()
     cap = cv2.VideoCapture(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -205,6 +226,7 @@ def track(path, max_fps=6):
 
 def _frames_at(path, times):
     """取若干时刻的帧。时刻相近时一次定位后顺序读，比每个都 seek 快很多。"""
+    _need()
     uniq = sorted(set(times))
     out = {t: None for t in uniq}
     if uniq:
@@ -551,10 +573,14 @@ def probe_vehicles(path, t):
     img = _frames_at(path, [t]).get(t)
     if img is None:
         return {"frame": None, "w": w, "h": h, "vehicles": [], "watermark": None}
-    detector = has(TORCH)
+    detector, det_err, found = has(TORCH), None, None
     if detector:
-        found = _detect(img)
-    else:  # 没装车辆检测（torch 可选）：整帧找车牌，车牌外扩一圈当车框，照样能点框读牌
+        try:
+            found = _detect(img)
+        except Exception as e:  # 装了但加载不了（Windows 缺 VC++ 运行库最常见），退回按车牌找车
+            logging.getLogger("app").exception("vehicle detector failed")
+            detector, det_err = False, str(e)
+    if found is None:  # 没装车辆检测：整帧找车牌，车牌外扩一圈当车框，照样能点框读牌
         found = [{"box": _around_plate(b, img.shape)} for _p, _s, b, _c in _lpr_plates(img)]
     uniq = []
     for d in sorted(found, key=lambda d: -_area(d["box"])):
@@ -572,7 +598,7 @@ def probe_vehicles(path, t):
            for i, d in enumerate(uniq, 1)]
     wm = _watermark(path, t, img)
     return {"frame": _jpeg(img), "w": w, "h": h, "vehicles": veh, "watermark": wm,
-            "detector": detector}
+            "detector": detector, "detector_error": det_err}
 
 
 def _around_plate(b, shape):
