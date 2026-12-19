@@ -32,7 +32,7 @@ from pick_address import (amap_candidates, convert, lmkj_post, nearby_address,
                           nearby_candidates, place, police_candidates, set_ak, set_amap_key)
 from shjj_report import (api, keygen, list_devices, pull_tgt, set_adb, upload_video,
                          history_list, history_stat, HISTORY_TABS)
-from vision import (MissingOCR, crop_box, probe_vehicles,
+from vision import (MissingOCR, MissingVCRT, crop_box, probe_vehicles,
                     read_plate_at, read_time, set_lpr_dir, warmup, _lpr_available)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -429,7 +429,29 @@ def extra_status(name):
     j = EXTRA_JOBS[name]
     return jsonify({"ok": True, "installed": bootstrap.has(bootstrap.EXTRAS[name][0]),
                     "running": j["running"], "rc": j["rc"], "log": j["log"][-8:],
-                    "elapsed": int(time.time() - j["t0"]) if j["running"] else 0})
+                    "elapsed": int(time.time() - j["t0"]) if j["running"] else 0,
+                    "vcrt_ok": bootstrap.vcrt_ok()})
+
+
+@app.post("/api/vcrt/install")
+def vcrt_install():
+    """Windows 缺 VC++ 运行库时用 winget 装（机器级安装，会弹系统的管理员确认）。"""
+    url = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+    if bootstrap.vcrt_ok():
+        return jsonify({"ok": True, "output": "已安装"})
+    winget = _winget()
+    if not winget:
+        return fail(f"没有找到 winget，请手动下载安装：{url}")
+    try:
+        r = subprocess.run([winget, "install", "--id", "Microsoft.VCRedist.2015+.x64", "-e", "--silent",
+                            "--accept-package-agreements", "--accept-source-agreements"],
+                           capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return fail(f"安装超时，请手动下载安装：{url}")
+    alog.info("vcrt install rc=%s ok=%s", r.returncode, bootstrap.vcrt_ok())
+    if not bootstrap.vcrt_ok():
+        return fail(f"安装没成功（可能取消了管理员确认），请手动下载安装：{url}\n{(r.stdout + r.stderr)[-500:]}")
+    return jsonify({"ok": True, "output": "已安装"})
 
 
 @app.post("/api/extra/<name>/install")
@@ -550,6 +572,8 @@ prune()  # 启动时顺手清掉过期的上传/片段
 def fail(msg, code=200, **extra):
     if isinstance(msg, MissingOCR):  # 不是故障，前端据此提示安装识别组件
         extra["need"] = "ocr"
+    elif isinstance(msg, MissingVCRT):
+        extra["need"] = "vcrt"
     # 接口里 except 后 return fail(e) 的地方很多，统一在这里留一份带堆栈的日志
     elif isinstance(msg, BaseException):
         logging.getLogger("app").exception("api failed: %s", msg)
@@ -708,14 +732,27 @@ def clip():
     # 官方要求单文件 ≤70MB，反推出的码率只当上限，保证极端画面也不超
     limit = 70 * 1024 * 1024
     kbps = max(500, int(limit * 8 * 0.9 / dur / 1000))
+    x264 = ["-c:v", "libx264", "-preset", "medium", "-crf", "26",
+            "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k"]
+    # 先试硬件编码，编不了或超过 70MB 就退回 x264 按上限重编：
+    # - macOS videotoolbox q53：和 x264 画质相当（VMAF 92.7 对 91.7）、体积 +5%，快约 3 倍（M5 实测 15 秒 4K
+    #   6.1s 对 18.8s）。它的 -maxrate 会把码率压过头（画质掉到 85），所以不设上限，靠编完的大小检查兜底
+    # - Windows NVENC cq28：画质更好（VMAF 94.9 对 93.1）、体积 +5%，快 3.4 倍（RTX 4070 Ti 实测 8 秒 4K
+    #   3.8s 对 12.9s）；-maxrate 正常生效（实测不掉画质），照样卡住 70MB。没有 N 卡时 ffmpeg 直接报错退回
+    hw = {"darwin": ["-c:v", "h264_videotoolbox", "-q:v", "53"],
+          "win32": ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "28",
+                    "-b:v", "0", "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k"]}.get(sys.platform)
+    encoders = ([hw] if hw else []) + [x264]
     try:
-        r = run_ffmpeg(["-ss", f"{start:.3f}", "-i", src,
-                        "-t", f"{dur:.3f}", "-c:v", "libx264",
-                        "-preset", "medium", "-crf", "26",
-                        "-maxrate", f"{kbps}k",
-                        "-bufsize", f"{kbps * 2}k",
-                        "-c:a", "aac", "-b:a", "96k",
-                        "-movflags", "+faststart", out])
+        for venc in encoders:
+            t0 = time.time()
+            r = run_ffmpeg(["-ss", f"{start:.3f}", "-i", src, "-t", f"{dur:.3f}", *venc,
+                            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out])
+            ok = r.returncode == 0 and os.path.getsize(out) <= limit
+            alog.info("clip %.1fs %s: rc=%s %.1fMB %.1fs", dur, venc[1], r.returncode,
+                      os.path.getsize(out) / 1e6 if os.path.exists(out) else 0, time.time() - t0)
+            if ok:
+                break
     except subprocess.TimeoutExpired:
         return fail("剪辑超时")
     if r.returncode != 0:

@@ -16,10 +16,14 @@ try:  # 识别组件是按需安装的（requirements-ocr.txt），没装时本�
 except ImportError:
     cv2 = np = None
 
-from bootstrap import OCR, TORCH, has
+from bootstrap import OCR, TORCH, has, vcrt_ok
 
 
 class MissingOCR(RuntimeError):
+    pass
+
+
+class MissingVCRT(RuntimeError):
     pass
 
 
@@ -28,6 +32,9 @@ def _need():
     global cv2, np
     if not has(OCR):
         raise MissingOCR("车牌/时间识别组件还没装：在「设置」里点「安装」（下载约 100MB）")
+    if not vcrt_ok():  # 否则 onnxruntime 只会报一句 DLL load failed，用户看不懂
+        raise MissingVCRT("这台电脑缺少 Microsoft VC++ 运行库，识别用不了："
+                          "在「设置」里点「安装运行库」，装好后重启本程序")
     if cv2 is None:
         import cv2
         import numpy as np
@@ -166,7 +173,7 @@ def _lpr_plates(img):
 
 def warmup():
     """启动时后台跑一遍，把模型加载和首帧推理的开销挪出用户等待。"""
-    if not has(OCR):  # 识别组件还没装，等用户在网页里装好再预热
+    if not has(OCR) or not vcrt_ok():  # 组件还没装或缺运行库：等用户在网页里装好再预热
         return
     try:
         _need()

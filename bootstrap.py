@@ -29,6 +29,19 @@ def has(mods):
     return all(importlib.util.find_spec(m) for m in mods)
 
 
+def vcrt_ok():
+    """Windows 上 onnxruntime 和 torch 都要 VC++ 运行库（msvcp140.dll），Python 自己不带；缺了只报 DLL 加载失败。"""
+    if os.name != "nt":
+        return True
+    import ctypes
+    try:
+        ctypes.WinDLL("msvcp140.dll")
+        ctypes.WinDLL("msvcp140_1.dll")
+        return True
+    except OSError:
+        return False
+
+
 def _ver_ok(v):
     return MIN <= tuple(v[:2]) <= MAX
 

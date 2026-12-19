@@ -701,6 +701,12 @@
       <div class="sec-title">识别</div>
       <div id="cfgOcr"></div>
       <div id="cfgTorch"></div>
+      <div id="cfgVcrt" hidden>
+        <div class="toolRow"><span class="dot bad"></span><span id="cfgVcrtInfo">缺少 Microsoft VC++ 运行库：识别组件装好了也用不了</span>
+          <button type="button" id="cfgVcrtBtn" style="margin-left:auto">安装运行库</button></div>
+        <div class="muted">会弹出系统的管理员确认；也可以手动下载
+          <a href="https://aka.ms/vs/17/release/vc_redist.x64.exe" target="_blank" rel="noopener">vc_redist.x64.exe</a>。装好后重启本程序。</div>
+      </div>
       <label>车牌识别模型目录
         <input id="cfgLpr" placeholder="留空用仓库 models/hyperlpr3">
       </label>
@@ -1946,25 +1952,31 @@ async function loadCfg() {
 }
 $('tabCfg').onclick = () => { $('cfgModal').style.display = 'flex'; loadCfg(); };
 $('cfgClose').onclick = () => { $('cfgModal').style.display = 'none'; };
-document.querySelectorAll('.installBtn').forEach(btn => {
-  btn.onclick = async () => {
-    const prefix = btn.dataset.prefix || 'cfg';
-    const { input, info } = toolIds(prefix, btn.dataset.tool);
-    btn.disabled = true;
-    if (info) info.textContent = '安装中，可能需要几分钟…';
-    try {
-      const j = await parseJson(await F('/api/install_tool', { method: 'POST',
-        headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tool: btn.dataset.tool }) }));
-      if (!j.ok) { if (info) info.textContent = j.error; return; }
-      if (input) input.value = j.path;
-      if (info) info.textContent = '安装完成，检测中…';
-      checkTools(prefix);
-    } catch (e) {
-      if (info) info.textContent = '安装失败：' + e;
-    } finally {
-      btn.disabled = false;
+async function installTool(tool, prefix = 'cfg') {
+  const btn = document.querySelector(`.installBtn[data-tool="${tool}"][data-prefix="${prefix}"]`);
+  const { input, info } = toolIds(prefix, tool);
+  btn.disabled = true;
+  if (info) info.textContent = '安装中，可能需要几分钟…';
+  try {
+    const j = await parseJson(await F('/api/install_tool', { method: 'POST',
+      headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tool }) }));
+    if (!j.ok) {
+      if (info) info.textContent = j.error;
+      return setStatus(`${tool} 安装失败：${j.error}`);  // 引导里自动装时设置是关着的，靠消息告诉用户
     }
-  };
+    if (input) input.value = j.path;
+    if (info) info.textContent = '安装完成，检测中…';
+    setStatus(`${tool} 已安装：${j.path}`);
+    checkTools(prefix);
+  } catch (e) {
+    if (info) info.textContent = '安装失败：' + e;
+    setStatus(`${tool} 安装失败：${e}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+document.querySelectorAll('.installBtn').forEach(btn => {
+  btn.onclick = () => installTool(btn.dataset.tool, btn.dataset.prefix || 'cfg');
 });
 // 设置页没有保存按钮：输入框失焦/变更时自动保存
 const CFG_FIELDS = { cfgFfmpeg: 'ffmpeg', cfgAdb: 'adb', cfgExiftool: 'exiftool',
@@ -2008,6 +2020,12 @@ async function checkExtra(n) {
   try { j = await parseJson(await F('/api/extra/' + n)); } catch (e) { return; }
   if (!j.ok) return;
   const x = EXTRAS[n], id = 'cfg' + extraCap(n);
+  // Windows 缺 VC++ 运行库时 onnxruntime / torch 都加载不了：组件在装或装好了就提醒一次
+  $('cfgVcrt').hidden = j.vcrt_ok !== false;
+  if (j.vcrt_ok === false && (j.installed || j.running) && !vcrtWarned) {
+    vcrtWarned = true;
+    setStatus('这台电脑缺少 Microsoft VC++ 运行库，车牌/时间识别装好了也用不了：去「设置」里点「安装运行库」，装好后重启本程序');
+  }
   $(id + 'Dot').className = 'dot' + (j.installed ? ' ok' : j.rc ? ' bad' : '');
   $(id + 'Info').textContent = j.installed ? '已安装'
     : j.running ? `安装中，已用 ${fmt(j.elapsed)}（${x.size}，耐心等）…`
@@ -2044,8 +2062,25 @@ document.querySelectorAll('.extraBtn').forEach(btn => {
   btn.onclick = () => installExtra(btn.dataset.extra);
 });
 // 识别接口回 need=ocr：组件没装。每次打开页面只提示一次，别每拖一下黄线都刷
-let ocrAsked = false, detErrShown = false, obMode = '';  // obMode：引导里选的 auto / manual
+let ocrAsked = false, detErrShown = false, vcrtWarned = false, obMode = '';  // obMode：引导里选的 auto / manual
+$('cfgVcrtBtn').onclick = async () => {
+  $('cfgVcrtBtn').disabled = true;
+  $('cfgVcrtInfo').textContent = '安装中，请在弹出的管理员确认里点「是」…';
+  try {
+    const j = await parseJson(await F('/api/vcrt/install', { method: 'POST' }));
+    $('cfgVcrtInfo').textContent = j.ok ? '运行库已安装，关掉本程序再重新运行就能识别了' : j.error;
+    setStatus(j.ok ? 'VC++ 运行库已安装：关掉本程序再重新运行就能识别了' : 'VC++ 运行库安装失败：' + j.error);
+  } catch (e) {
+    $('cfgVcrtInfo').textContent = '安装失败：' + e;
+  } finally {
+    $('cfgVcrtBtn').disabled = false;
+  }
+};
 function offerOcr(j) {
+  if (j.need === 'vcrt') {  // 缺运行库：提示一次就够，别每拖一下黄线都刷
+    if (!vcrtWarned) { vcrtWarned = true; setStatus(j.error); }
+    return true;
+  }
   if (j.need !== 'ocr') return false;
   if (ocrAsked) return true;
   ocrAsked = true;
@@ -2075,6 +2110,14 @@ async function finishOnboard() {
   checkTools();
   // 推荐装车辆检测：它连带装识别组件（requirements-torch.txt 引了 ocr）；已经装过的，后端直接返回已安装
   if (obMode === 'auto') installExtra('torch', false);
+  // ffmpeg 剪辑必需，两种模式都要：没找到就在后台装（brew / winget），装完消息里提示
+  try {
+    const t = await parseJson(await F('/api/check_tools'));
+    if (t.ok && !t.tools.ffmpeg.ok) {
+      setStatus('没找到 ffmpeg（剪辑视频必需），正在后台安装…');
+      installTool('ffmpeg');
+    }
+  } catch (e) {}
 }
 $('obDone').onclick = finishOnboard;
 document.querySelectorAll('.browseBtn').forEach(btn => {

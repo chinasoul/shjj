@@ -8,7 +8,8 @@
 - Python 3.12–3.14（onnxruntime 1.32 只到 3.14；Windows 实测 3.12，macOS 实测 3.13），从
   <https://www.python.org/downloads/> 安装；Windows 安装时勾选 **Add python.exe to PATH**。
   Python 的第三方依赖不用自己装，首次启动会自动装好。
-- ffmpeg（剪辑视频用）：`brew install ffmpeg` / `winget install ffmpeg`，或从
+- ffmpeg（剪辑视频用）：首次打开网页的引导里没找到会自动用 brew / winget 安装。也可以手动
+  `brew install ffmpeg` / `winget install ffmpeg`，或从
   <https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases> 下载 Windows 版，解压后把
   `ffmpeg.exe` 所在目录加进 PATH（也可以在网页「设置」里填完整路径）。
 - 车牌模型已放在 `models/hyperlpr3/`（Apache-2.0），车辆检测模型 `models/yolov8n.pt`（Ultralytics，AGPL-3.0），都不用另外下载。
@@ -42,10 +43,10 @@ PyPI；可用环境变量 `SHJJ_PIP_INDEX` 换源），装好后自动打开 <ht
 外扩成车框），找不到就照着画面手动填。需要时在「设置」里点「安装」，后台装好即可用，
 不用重启；也可以手动 `.venv/bin/pip install -r requirements-torch.txt`（会连带装上识别组件）。
 
-- Windows 上 torch 需要 Microsoft Visual C++ 2015-2022 运行库（msvcp140.dll）：
-  `winget install Microsoft.VCRedist.2015+.x64`，或从
-  <https://aka.ms/vs/17/release/vc_redist.x64.exe> 下载安装。
-- 装了但缺这个运行库时，torch 加载不了，会自动退回按车牌找车，并提示原因。
+- Windows 上识别组件（onnxruntime）和 torch 都需要 Microsoft Visual C++ 2015-2022 运行库（msvcp140.dll），
+  缺了识别整个用不了。网页会提示，并可在「设置」里点「安装运行库」（会弹管理员确认），或手动
+  `winget install Microsoft.VCRedist.2015+.x64`，或从 <https://aka.ms/vs/17/release/vc_redist.x64.exe>
+  下载安装；装好后重启本程序。
 
 ## 设置
 
