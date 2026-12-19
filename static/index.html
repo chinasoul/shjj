@@ -23,8 +23,12 @@
   .step { width: 24px; height: 24px; border-radius: 50%; background: var(--brand-soft); color: var(--brand-ink);
           font-size: 12px; font-weight: 700; display: grid; place-items: center; flex: none; }
   video { width: 100%; max-height: 360px; background: #0d0d0d; border-radius: 10px; }
-  #mainRow { display: flex; gap: 22px; align-items: flex-start; margin-top: 4px; }
-  #leftCol { flex: 1; min-width: 0; }
+  #mainRow { display: flex; gap: 22px; align-items: flex-start; }
+  #colLeft { flex: 1; min-width: 0; }
+  /* 右列用百分比而不是固定宽度：滚动条出现或窗口变窄时左右比例不会变。
+     min-width:0 必须写，否则车牌裁图会把右侧撑宽（flex 子项默认 min-width:auto） */
+  #colRight { flex: 0 0 36%; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+  #leftCol { min-width: 0; }
   /* 没选视频时只显示拖放区，不留一大块黑框 */
   .drop { display: none; height: 300px; border: 2px dashed var(--line2); border-radius: 10px; background: #fbfaf7;
           place-content: center; justify-items: center; gap: 10px; color: var(--sub); text-align: center; cursor: pointer;
@@ -36,13 +40,8 @@
   #videoCard.empty .drop { display: grid; }
   #videoCard.empty #leftCol > :not(.drop), #videoCard.empty .file-row { display: none; }
   #videoCard.over:not(.empty) { outline: 2px dashed var(--brand); outline-offset: -8px; }
-  #formRow { display: flex; gap: 20px; align-items: flex-start; }
-  #formRow > .card { margin-bottom: 0; }
-  #addrCard { flex: 1.3; min-width: 0; }
-  #reportCard { flex: 1; min-width: 0; }
-  /* 用百分比而不是固定 430px：右侧一旦固定，滚动条出现或窗口变窄时左右比例就会变。
-     min-width:0 必须写，否则车牌裁图会把右侧撑宽（flex 子项默认 min-width:auto） */
-  #probe { flex: 0 0 28.9%; min-width: 0; background: #faf8f4; border: 1px solid var(--line);
+  #addrCard, #reportCard { min-width: 0; margin-bottom: 0; }
+  #probe { min-width: 0; background: #faf8f4; border: 1px solid var(--line);
            border-radius: 10px; padding: 12px; }
   .probe-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
   .probe-title .muted { font-weight: 400; margin-left: 4px; }
@@ -296,10 +295,10 @@
                                    text-align: left; vertical-align: top; }
   .hist-table th { color: var(--sub); font-weight: 600; background: #faf8f4; position: sticky; top: 0; }
 
-  /* 右侧消息抽屉：平时藏在屏幕外只露把手，指针移入/键盘聚焦滑入，移出滑出 */
+  /* 右侧消息抽屉：平时藏在屏幕外只露把手，指针移到「消息」把手/键盘聚焦滑入，移出滑出 */
   .drawer { position: fixed; top: 72px; bottom: 16px; right: 0; width: 380px; max-width: 86vw; z-index: 2500;
             transform: translateX(100%); transition: transform .3s cubic-bezier(.2,.8,.2,1) .3s; }  /* 移出延迟 .3s 再收，手抖不闪 */
-  .drawer:hover, .drawer:focus-within { transform: none; transition-delay: 0s; }
+  .drawer.open, .drawer:focus-within { transform: none; transition-delay: 0s; }
   .d-tab { position: absolute; right: 100%; top: 0; width: 32px; padding: 12px 0 10px; display: flex; flex-direction: column;
            align-items: center; gap: 6px; border: 1px solid var(--line); border-right: 0; border-radius: 10px 0 0 10px;
            background: #fffdf9; color: var(--sub); box-shadow: -4px 2px 12px #2a1f0a14; font-size: 12px; }
@@ -314,7 +313,7 @@
   .d-body { height: 100%; display: flex; flex-direction: column; background: #fffdf9; border: 1px solid var(--line);
             border-right: 0; border-radius: 0 0 0 12px; transition: box-shadow .3s .3s; }
   /* 阴影只在打开时加，收着时会从屏幕右边缘漏进来一条灰边 */
-  .drawer:hover .d-body, .drawer:focus-within .d-body { box-shadow: -10px 0 32px #2a1f0a1f; transition-delay: 0s; }
+  .drawer.open .d-body, .drawer:focus-within .d-body { box-shadow: -10px 0 32px #2a1f0a1f; transition-delay: 0s; }
   .d-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
   .d-head b { font-size: 14px; }
   .d-head span { color: var(--mute); font-size: 12px; }
@@ -339,13 +338,13 @@
   .toast.err { border-left-color: #ff6b6b; }
   .toast.show { transform: none; opacity: 1; }
   .toast.fly { transform: translateX(60px) scale(.6); opacity: 0; height: 0 !important; margin: 0; padding-top: 0; padding-bottom: 0; }
-  .drawer:hover ~ #toasts, .drawer:focus-within ~ #toasts { opacity: 0; pointer-events: none; }
+  .drawer.open ~ #toasts, .drawer:focus-within ~ #toasts { opacity: 0; pointer-events: none; }
   @media (prefers-reduced-motion: reduce) { .drawer, .toast { transition: none; } }
 
   @media (max-width: 1100px) {
-    #mainRow, #formRow { flex-direction: column; }
-    #probe { flex: none; width: 100%; }
-    #formRow > .card { width: 100%; }
+    #mainRow { flex-direction: column; }
+    #colLeft, #colRight { flex: none; width: 100%; }
+    #probe { width: 100%; }
     .login { padding-left: 0; border-left: 0; }
   }
 </style>
@@ -406,15 +405,16 @@
     TGT 只保存在本机（config.json），刷新或重启后自动带出。</div>
 </section>
 
-<section class="card empty" id="videoCard">
-  <h2><span class="step">1</span>视频<span class="hint">可多选，自动按拍摄时间排序，也可拖动调整，改动后自动合并</span></h2>
-  <div class="file-row">
-    <input type="file" id="file" accept="video/*" multiple hidden>
-    <div id="fileTiles" class="file-tiles"></div>
-    <label for="file" class="file-add" title="追加视频，按顺序合并">＋ 添加</label>
-  </div>
-  <div id="mainRow">
-    <div id="leftCol">
+<div id="mainRow">
+  <div id="colLeft">
+    <section class="card empty" id="videoCard">
+      <h2><span class="step">1</span>视频<span class="hint">可多选，自动按拍摄时间排序，也可拖动调整，改动后自动合并</span></h2>
+      <div class="file-row">
+        <input type="file" id="file" accept="video/*" multiple hidden>
+        <div id="fileTiles" class="file-tiles"></div>
+        <label for="file" class="file-add" title="追加视频，按顺序合并">＋ 添加</label>
+      </div>
+      <div id="leftCol">
       <label for="file" id="dropZone" class="drop"><span class="ico">▶</span><b>拖入视频，或点击选择</b>
         <small>支持多选，按顺序自动合并 · 片段需 5–20 秒，文件 ≤ 70MB</small></label>
       <video id="video" controls playsinline></video>
@@ -449,8 +449,31 @@
         <span id="clipInfo" class="muted"></span>
         <span id="clipDel" class="clip-x" title="删除片段">×</span>
       </div>
-    </div>
+      </div>
+    </section>
 
+    <section class="card" id="addrCard">
+      <h2><span class="step">2</span>违法地址</h2>
+      <div id="mapWrap">
+        <div id="map"></div>
+        <!-- 搜索只是帮忙把地图挪过去，真正提交的是下面的「提交地址」，所以浮在地图上不单占一行 -->
+        <div id="mapSearch">
+          <input id="q" placeholder="搜索地点，快速定位地图">
+          <button id="searchBtn" class="primary">搜索</button>
+        </div>
+      </div>
+      <div class="row">
+        <label for="address" class="addrLabel">提交地址</label>
+        <input id="address" readonly placeholder="点击地图或搜索后自动填入" style="flex:1">
+        <button type="button" id="useGps" style="display:none"></button>
+        <button id="histBtn" class="ghost">历史地址</button>
+      </div>
+      <div id="candidates" class="candidates"></div>
+      <div id="coords" class="muted">在地图上点选违法地点</div>
+    </section>
+  </div>
+
+  <div id="colRight">
     <aside id="probe">
       <div class="probe-title">车牌识别 <span id="probeTime" class="muted"></span>
         <span class="muted" id="probeHint">黄线处画面，默认选最大的车，可点其他框切换</span></div>
@@ -461,80 +484,58 @@
       <div id="probePlateBox"><img id="probePlate" alt="识别到的车牌"><img id="probePlate2" alt=""><span id="probePlateHint" style="display:none">未识别到车牌</span></div>
       <div id="probePlates" class="plate-chips"></div>
     </aside>
-  </div>
-</section>
 
-<div id="formRow">
-<section class="card" id="addrCard">
-  <h2><span class="step">2</span>违法地址</h2>
-  <div id="mapWrap">
-    <div id="map"></div>
-    <!-- 搜索只是帮忙把地图挪过去，真正提交的是下面的「提交地址」，所以浮在地图上不单占一行 -->
-    <div id="mapSearch">
-      <input id="q" placeholder="搜索地点，快速定位地图">
-      <button id="searchBtn" class="primary">搜索</button>
-    </div>
-  </div>
-  <div class="row">
-    <label for="address" class="addrLabel">提交地址</label>
-    <input id="address" readonly placeholder="点击地图或搜索后自动填入" style="flex:1">
-    <button type="button" id="useGps" style="display:none"></button>
-    <button id="histBtn" class="ghost">历史地址</button>
-  </div>
-  <div id="candidates" class="candidates"></div>
-  <div id="coords" class="muted">在地图上点选违法地点</div>
-</section>
-
-<section class="card" id="reportCard">
-  <h2><span class="step">3</span>举报信息</h2>
-  <div class="sec bad">
-    <div class="sec-title bad">被举报人信息</div>
-    <div class="grid">
-      <label>号牌号码
-        <div class="plate">
-          <button type="button" id="sfjcBtn" class="sfjc-btn">沪 ▾</button>
-          <input id="plateNum" value="" maxlength="15" placeholder="A12345">
+    <section class="card" id="reportCard">
+      <h2><span class="step">3</span>举报信息</h2>
+      <div class="sec bad">
+        <div class="sec-title bad">被举报人信息</div>
+        <div class="grid">
+          <label>号牌号码
+            <div class="plate">
+              <button type="button" id="sfjcBtn" class="sfjc-btn">沪 ▾</button>
+              <input id="plateNum" value="" maxlength="15" placeholder="A12345">
+            </div>
+          </label>
+          <label>违法时间 <input id="time" type="datetime-local"></label>
+          <label class="full">号牌颜色
+            <div id="colorBtns">
+              <button type="button" class="color-btn blue selected" data-color="蓝色">蓝色</button>
+              <button type="button" class="color-btn green" data-color="绿色">绿色</button>
+              <button type="button" class="color-btn yellow" data-color="黄色">黄色</button>
+              <button type="button" class="color-btn yellowgreen" data-color="黄绿">黄绿</button>
+              <button type="button" class="color-btn redblack" data-color="红黑">红黑</button>
+              <button type="button" class="color-btn other" data-color="其他">其他</button>
+            </div>
+          </label>
+          <label class="full"><span>违法行为<span class="local-tip" style="display:none"></span></span>
+            <button type="button" id="wfxwBtn" class="wfxw-btn">请选择违法行为</button>
+          </label>
         </div>
-      </label>
-      <label>违法时间 <input id="time" type="datetime-local"></label>
-      <label class="full">号牌颜色
-        <div id="colorBtns">
-          <button type="button" class="color-btn blue selected" data-color="蓝色">蓝色</button>
-          <button type="button" class="color-btn green" data-color="绿色">绿色</button>
-          <button type="button" class="color-btn yellow" data-color="黄色">黄色</button>
-          <button type="button" class="color-btn yellowgreen" data-color="黄绿">黄绿</button>
-          <button type="button" class="color-btn redblack" data-color="红黑">红黑</button>
-          <button type="button" class="color-btn other" data-color="其他">其他</button>
+      </div>
+      <div class="sec good webOnly" id="webExtra" style="display:none">
+        <div class="sec-title good">举报人信息（本人）</div>
+        <div class="grid grid3">
+          <label>姓名 <input id="wName" maxlength="24"></label>
+          <label>身份证号 <input id="wIdno" maxlength="18" placeholder="18 位身份证号"></label>
+          <label>举证车牌
+            <div class="plate">
+              <button type="button" id="wPlateBtn" class="sfjc-btn">沪 ▾</button>
+              <input id="wPlateNum" maxlength="8" placeholder="拍视频车牌">
+            </div>
+          </label>
         </div>
-      </label>
-      <label class="full"><span>违法行为<span class="local-tip" style="display:none"></span></span>
-        <button type="button" id="wfxwBtn" class="wfxw-btn">请选择违法行为</button>
-      </label>
-    </div>
+      </div>
+      <div class="sec">
+        <label style="display:block">备注说明
+          <textarea id="notes" maxlength="200" placeholder="最多200字"></textarea>
+        </label>
+      </div>
+      <div class="row appOnly">
+        <span id="tgtState" class="muted">TGT：未设置（点右上角「设置」获取）</span>
+      </div>
+      <div class="act"><button id="submit" class="primary">立即举报</button></div>
+    </section>
   </div>
-  <div class="sec good webOnly" id="webExtra" style="display:none">
-    <div class="sec-title good">举报人信息（本人）</div>
-    <div class="grid grid3">
-      <label>姓名 <input id="wName" maxlength="24"></label>
-      <label>身份证号 <input id="wIdno" maxlength="18" placeholder="18 位身份证号"></label>
-      <label>举证车牌
-        <div class="plate">
-          <button type="button" id="wPlateBtn" class="sfjc-btn">沪 ▾</button>
-          <input id="wPlateNum" maxlength="8" placeholder="拍视频的车牌">
-        </div>
-      </label>
-    </div>
-  </div>
-  <div class="sec">
-    <label style="display:block">备注说明
-      <textarea id="notes" maxlength="200" placeholder="最多200字"></textarea>
-    </label>
-  </div>
-  <div class="row appOnly">
-    <span id="tgtState" class="muted">TGT：未设置（点右上角「设置」获取）</span>
-  </div>
-  <div class="act"><button id="submit" class="primary">立即举报</button></div>
-</section>
 </div>
 
 </div>
@@ -696,7 +697,7 @@ const TOAST_MS = 5000;
 const TOAST_MAX = 3;
 let unread = 0;
 const setUnread = n => { unread = n; $('unread').textContent = n || ''; };
-const drawerOpen = () => $('drawer').matches(':hover, :focus-within');
+const drawerOpen = () => $('drawer').classList.contains('open') || $('drawer').matches(':focus-within');
 // shortcut: setStatus 没有级别，按关键词猜错误；要准就给 setStatus 加 level 参数
 const isErr = t => /失败|异常|错误|出错|无法|没读到|需在|请填写|请先/.test(t);
 function flyToast(el) {  // 收起：缩小飞进右侧把手，同时收起高度让下面的上移
@@ -742,7 +743,9 @@ function onDrawerOpen() {
   setUnread(0);
   [...$('toasts').children].forEach(flyToast);
 }
-$('drawer').addEventListener('mouseenter', onDrawerOpen);
+// 只有指针移到「消息」把手才展开；移出整个抽屉再收
+$('dTab').addEventListener('mouseenter', () => { $('drawer').classList.add('open'); onDrawerOpen(); });
+$('drawer').addEventListener('mouseleave', () => $('drawer').classList.remove('open'));
 $('drawer').addEventListener('focusin', onDrawerOpen);
 const fmt = s => {
   s = Math.max(0, Math.floor(s));
