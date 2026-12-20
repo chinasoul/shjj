@@ -598,7 +598,8 @@ def read_plate_at(path, box, t, raw_out=None):
     """读选中帧及前后各 0.1~0.4 秒共 9 帧，把相近读数合并投票。
 
     车牌常常只清晰几帧，±0.4 秒能覆盖到；0.3/0.4 秒时车已经移动，
-    把车框外扩 12% 兜住位移，仍然不会框到另一条车道上。
+    把车框外扩 12% 兜住位移。外扩可能把旁边车的车牌也框进来，所以丢掉
+    贴着裁图边缘的车牌读数：那多半是隔壁车道被截断的半块牌子。
     """
     times = [round(max(0.0, t + d), 2) for d in _OFFSETS]
     imgs = _frames_at(path, times)
@@ -617,7 +618,10 @@ def read_plate_at(path, box, t, raw_out=None):
         crop = img[y1:y2, x1:x2]
         if crop.size == 0:
             continue
+        ch, cw = crop.shape[:2]
         for p, score, bb, color in _lpr_plates(crop):
+            if bb[0] <= 1 or bb[1] <= 1 or bb[2] >= cw - 1 or bb[3] >= ch - 1:
+                continue  # 被裁图截断，不是这辆车的完整车牌
             readings.append((p, score, _plate_crop(crop, bb), color))
     if not readings:
         # 专用模型没读到：有模型就只报失败，没有才退回通用 OCR

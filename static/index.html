@@ -508,7 +508,7 @@
           <label>号牌号码
             <div class="plate">
               <button type="button" id="sfjcBtn" class="sfjc-btn">沪 ▾</button>
-              <input id="plateNum" value="" maxlength="15" placeholder="A12345">
+              <input id="plateNum" value="" maxlength="15">
             </div>
           </label>
           <label>违法时间 <input id="time" type="datetime-local"></label>
@@ -947,6 +947,11 @@ function addFiles(files) {
   }
   if (dup.length) setStatus('已跳过重复的视频：' + dup.join('、'));
   if (!added.length) return;
+  if (!draftRestored && localStorage.getItem('shjj_draft')) {  // 没恢复草稿就传新视频，上一单的车牌/地址不带过来
+    localStorage.removeItem('shjj_draft');
+    $('draftTip').style.display = 'none';
+    clearReport();
+  }
   selectedFiles.push(...added);
   // 按拍摄时间排：文件名里的时间优先，没有就用修改时间（录完的时刻）；之后仍可手动拖动调整
   selectedFiles.sort((a, b) => fileStart(a) - fileStart(b));
@@ -1040,6 +1045,7 @@ function scheduleUpload() {
     renderTimeline();
     hideClip();
     clearProbe();
+    clearReport();
     $('video').removeAttribute('src');
     $('video').load();
     syncEmpty();  // 删光视频后回到拖放区（Chrome 去掉 src 后 currentSrc 不清空，只能看属性）
@@ -1253,7 +1259,7 @@ $('video').addEventListener('seeked', syncMarkToPlayer);
 $('video').addEventListener('pause', syncMarkToPlayer);
 
 /* ---- 黄线处的画面预分析：松手立即跑 ---- */
-let probeData = null, probeSel = null;
+let probeData = null, probeSel = null, pickSeq = 0;
 
 function clearProbe() {
   probeSeq++;
@@ -1263,7 +1269,7 @@ function clearProbe() {
 }
 
 function resetProbeResult() {
-  probeData = null; probeSel = null; lastCands = [];
+  probeData = null; probeSel = null; lastCands = []; pickSeq++;
   $('probeFrame').removeAttribute('src');
   $('probeWrap').classList.remove('has-frame');
   $('probePlates').textContent = '';
@@ -1328,11 +1334,10 @@ function renderProbe(j, t) {
 function drawProbeBoxes() {
   const c = $('probeBoxes'), img = $('probeFrame');
   const w = img.clientWidth, h = img.clientHeight;
-  if (!w || !h) return;
-  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  if (w && h && (c.width !== w || c.height !== h)) { c.width = w; c.height = h; }
   const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, w, h);
-  if (!probeData) return;
+  ctx.clearRect(0, 0, c.width, c.height);  // 视频已移除时画面高度为 0，也要把旧车框擦掉
+  if (!w || !h || !probeData) return;
   const sx = w / probeData.w, sy = h / probeData.h;
   ctx.font = 'bold 12px sans-serif';
   for (const v of probeData.vehicles) {
@@ -1369,17 +1374,32 @@ $('probeBoxes').onclick = e => {
 };
 
 function selectProbe(v) {
+  if (probeSel != null && probeSel !== v.id) clearPicked();  // 换车了，上一辆的结果不能留着
   probeSel = v.id;
   drawProbeBoxes();
   pickProbe(v);
 }
 
+// 换车时清掉上一辆的候选；表单里还是自动填的值也一起清，别让用户以为新车读出了旧车牌
+function clearPicked() {
+  lastCands = [];
+  $('probePlates').textContent = '';
+  setPlateCrops([]);
+  if (autoPlate && selectedSfjc + $('plateNum').value.trim().toUpperCase() === autoPlate) {
+    $('plateNum').value = '';
+    localStorage.setItem('shjj_plate', '');
+  }
+  autoPlate = '';
+}
+
 async function pickProbe(v) {
+  const seq = ++pickSeq;
   setStatus('识别车牌中…');
   try {
     const r = await F('/api/plate_box', { method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ file_id: fileId, box: v.box, t: v.at }) });
     const j = await r.json();
+    if (seq !== pickSeq) return;  // 已经换了车/黄线，这个结果作废
     if (!j.ok) { if (!offerOcr(j)) setStatus('车牌识别失败：' + j.error); return; }
     if (!j.candidates.length) {
       if (j.crop) setPlateCrops([j.crop]);
@@ -1389,7 +1409,7 @@ async function pickProbe(v) {
     }
     showPlates(j.candidates);
   } catch (e) {
-    setStatus('识别异常：' + e);
+    if (seq === pickSeq) setStatus('识别异常：' + e);
   }
 }
 track.addEventListener('click', e => {
@@ -1496,7 +1516,7 @@ clip.onplay = clip.onpause = () => { $('clipPlay').textContent = clip.paused ? '
 $('clipSeek').oninput = () => { clip.currentTime = +$('clipSeek').value; };
 
 
-let lastCands = [];
+let lastCands = [], autoPlate = '';
 
 function showPlates(cands) {
   lastCands = cands;
@@ -1573,6 +1593,7 @@ function applyPlate(plate, el) {
   selectedSfjc = plate[0];
   $('sfjcBtn').textContent = selectedSfjc + ' ▾';
   $('plateNum').value = plate.slice(1);
+  autoPlate = plate;
   localStorage.setItem('shjj_sfjc_sel', selectedSfjc);
   localStorage.setItem('shjj_plate', plate.slice(1));
 }
@@ -1799,6 +1820,30 @@ function setAutoTime(ms) {
 }
 
 $('wfxwBtn').textContent = selectedWfxw || '请选择违法行为';
+
+// 视频删了，车牌/时间/颜色/违法行为和地址都属于那段视频，留着会被带进下一个视频提交。
+// 举报人信息、备注和历史地址不动。
+function clearReport() {
+  $('plateNum').value = '';
+  autoPlate = '';
+  localStorage.removeItem('shjj_plate');
+  $('time').value = '';
+  autoTime = '';
+  selectedColor = '蓝色';
+  document.querySelectorAll('.color-btn').forEach(b =>
+    b.classList.toggle('selected', b.dataset.color === selectedColor));
+  localStorage.removeItem('shjj_color');
+  selectedWfxw = '';
+  $('wfxwBtn').textContent = '请选择违法行为';
+  localStorage.removeItem('shjj_last_wfxw');
+  $('address').value = '';
+  $('coords').textContent = '在地图上点选违法地点';
+  bd = null; webRoad = ''; selRoad = null; candidates = [];
+  for (const k of ['shjj_address', 'shjj_bd', 'shjj_road', 'shjj_wroad'])
+    localStorage.removeItem(k);
+  if (marker) { map.removeLayer(marker); marker = null; }
+  renderCandidates();
+}
 
 function renderWfxwList() {
   const box = $('wfxwList');
@@ -2656,12 +2701,16 @@ addEventListener('pagehide', saveDraft);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') saveDraft();
 });
+let draftRestored = false;
 (async () => {
   let d = null;
   try { d = JSON.parse(localStorage.getItem('shjj_draft') || 'null'); } catch (e) {}
-  if (!d || !d.fileId) return;
+  if (!d || !d.fileId) return clearReport();  // 没有可恢复的草稿，上次的车牌/地址别留在这次举报里
   const alive = async id => !!id && (await fetch('/media/' + id, { method: 'HEAD' })).ok;
-  if (!await alive(d.fileId)) return localStorage.removeItem('shjj_draft');  // 超过 24 小时已被清理
+  if (!await alive(d.fileId)) {  // 超过 24 小时已被清理
+    localStorage.removeItem('shjj_draft');
+    return clearReport();
+  }
   const names = (d.names || []).join('、');
   $('draftInfo').textContent = `发现未提交的数据（${new Date(d.savedAt).toLocaleString()}` +
     `${names ? '：' + names : ''}${d.clipId ? '，含已生成的片段' : ''}），要恢复吗？`;
@@ -2669,8 +2718,10 @@ document.addEventListener('visibilitychange', () => {
   $('draftDiscard').onclick = () => {
     localStorage.removeItem('shjj_draft');
     $('draftTip').style.display = 'none';
+    clearReport();
   };
   $('draftRestore').onclick = async () => {
+    draftRestored = true;
     $('draftTip').style.display = 'none';
     fileId = d.fileId;
     restoredNames = d.names?.length ? d.names : ['上次的视频'];
