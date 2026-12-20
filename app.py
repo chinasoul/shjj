@@ -21,6 +21,8 @@ import traceback
 import urllib.parse
 import uuid
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts"))
+
 import bootstrap
 
 if __name__ == "__main__":
@@ -100,7 +102,7 @@ app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 2 << 30  # 单次上传上限 2GB
 
 # 关键流程（网页登录/提交）单独写一份文件日志，方便排查；[web]/[app] 前缀直接分通道
-_log_file = logging.FileHandler(os.path.join(ROOT, "app.log"), encoding="utf-8")
+_log_file = logging.FileHandler(os.path.join(ROOT, "log.log"), encoding="utf-8")
 _log_file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
 # 提交要等一分钟左右，进度同时打到终端
 _log_term = logging.StreamHandler()
@@ -110,7 +112,7 @@ for _name in ("app", "web"):
     _lg.addHandler(_log_file)
     _lg.addHandler(_log_term)
     _lg.setLevel(logging.INFO)
-# app.logger 的名字是 __main__，不挂 handler 的话 app.logger.* 和未捕获异常都进不了 app.log
+# app.logger 的名字是 __main__，不挂 handler 的话 app.logger.* 和未捕获异常都进不了 log.log
 app.logger.addHandler(_log_file)
 app.logger.addHandler(_log_term)
 app.logger.setLevel(logging.INFO)

@@ -10,10 +10,11 @@ import shutil
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)  # 仓库根目录（本文件在 scripts/ 下）
 VENV = os.path.join(ROOT, ".venv")
-REQ = os.path.join(ROOT, "requirements.txt")
-REQ_OCR = os.path.join(ROOT, "requirements-ocr.txt")
+REQ = os.path.join(HERE, "requirements.txt")
+REQ_OCR = os.path.join(HERE, "requirements-ocr.txt")
 STAMP = os.path.join(VENV, ".shjj-requirements")  # 装好时 requirements.txt 的摘要，变了就补装
 MIN, MAX = (3, 12), (3, 14)  # onnxruntime 1.32 只到 3.14
 # 国内直连 PyPI 很慢（识别组件上百 MB），默认走清华镜像，失败再退回 pip 默认源

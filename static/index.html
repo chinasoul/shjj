@@ -2831,7 +2831,7 @@ $('confirmSubmit').onclick = async () => {
   const p = web ? buildWebPayload() : buildPayload();
   $('confirmModal').style.display = 'none';
   $('submit').disabled = true;
-  setStatus('正在把片段上传到交警平台并提交，通常要 1 分钟左右，进度见运行 app.py 的终端（也写在 app.log）…');
+  setStatus('正在把片段上传到交警平台并提交，通常要 1 分钟左右，进度见运行 app.py 的终端（也写在 log.log）…');
   try {
     const r = await F(web ? '/api/wsubmit' : '/api/submit',
       { method: 'POST', headers: {'Content-Type':'application/json'},

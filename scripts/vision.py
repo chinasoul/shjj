@@ -5,11 +5,12 @@ YOLOv8n（导出成 onnx，用 onnxruntime 跑）找车；HyperLPR3 读车牌；
 """
 import base64
 import logging
+import os
 import re
 import threading
 import unicodedata
 
-try:  # 识别组件是按需安装的（requirements-ocr.txt），没装时本模块也要能 import
+try:  # 识别组件是按需安装的（scripts/requirements-ocr.txt），没装时本模块也要能 import
     import cv2
     import numpy as np
 except ImportError:
@@ -39,6 +40,7 @@ def _need():
         import numpy as np
 
 
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 仓库根目录（本文件在 scripts/ 下）
 VEHICLE_CLS = [2, 3, 5, 7]  # car / motorcycle / bus / truck
 IMG_SZ = 960  # 640 会把 4K 行车记录仪近处的车压没（实测），960 够用且仍很快
 _YOLO = None
@@ -60,7 +62,7 @@ def _yolo():
         import os
         import onnxruntime as ort
         _YOLO = ort.InferenceSession(
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "yolov8n.onnx"),
+            os.path.join(_ROOT, "models", "yolov8n.onnx"),
             providers=["CPUExecutionProvider"])
     return _YOLO
 
@@ -81,7 +83,7 @@ def _lpr_root():
     import os
     if _LPR_ROOT:
         return _LPR_ROOT
-    local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "hyperlpr3")
+    local = os.path.join(_ROOT, "models", "hyperlpr3")
     if os.path.isdir(os.path.join(local, "20230229", "onnx")):
         return local
     return os.path.expanduser("~/.hyperlpr3")

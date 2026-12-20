@@ -171,7 +171,7 @@ def police_candidates(lng, lat):
     return out
 
 PORT = 8765
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 仓库根目录（本文件在 scripts/ 下）
 OUT = os.path.join(ROOT, "address.json")
 
 HTML = r"""<!doctype html>
