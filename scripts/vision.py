@@ -126,12 +126,13 @@ def _lpr_plates(img):
     except Exception:
         return []
     out = []
-    for code, score, _t, box in (res or []):
+    for code, score, t, box in (res or []):
         p = _norm_plate(str(code))
         if not _valid_plate(p):
             continue
         bbox = [int(v) for v in box]
-        color = _plate_color(img, bbox)
+        # 视频里绿牌常常偏白，按色调认不出时用模型自己判的车牌类型（hyperlpr3 typedef）
+        color = _plate_color(img, bbox) or {0: "蓝色", 1: "黄色", 3: "绿色", 9: "黄色"}.get(t)
         # 蓝牌/黄牌固定 7 位，绿牌 8 位；长度对不上多半是多认/少认了一位
         if color in ("蓝色", "黄色") and len(p) != 7:
             continue
