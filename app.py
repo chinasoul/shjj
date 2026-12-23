@@ -1064,6 +1064,7 @@ def submit():
     clip_path = FILES.get(d.get("clip_id"))
     if not clip_path:
         return fail("请先生成片段")
+    folder = None
     try:
         tgt = d.get("tgt") or CONFIG["tgt"]
         if not tgt:
@@ -1074,6 +1075,11 @@ def submit():
                  d.get("plate"), d.get("address"))
         pub, exp = keygen()
         sig = api(tgt, pub, exp, "/policeItem/report/getSignature")
+        try:  # 上传要一分钟，先把视频占进存档，免得这期间页面删了视频就存档不全
+            folder = _archive_open(clip_path)
+        except Exception:
+            app.logger.exception("archive open failed")
+            folder = None
         size = os.path.getsize(clip_path)
         log.info("[2/5] 腾讯云 VOD 上传视频 %.1f MB…", size / 1e6)
         file_id, video_url = upload_video(clip_path, sig["signature"],
@@ -1105,29 +1111,51 @@ def submit():
                      json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         log.info("提交成功（共 %.0fs）：%s", time.time() - t0,
                  json.dumps(result, ensure_ascii=False))
-        _archive(clip_path, d, "app", result)
+        if folder:  # 存档目录都没建成就只留日志，提交本身已经成功了
+            _archive_write(folder, d, "app", result)
         return jsonify({"ok": True, "result": result})
     except Exception as e:
+        if folder:  # 没提交成功就别留半份存档
+            shutil.rmtree(folder, ignore_errors=True)
         app.logger.exception("submit failed: wfdd=%s gps=%s,%s", d.get("address"),
                              d.get("lng"), d.get("lat"))
         return fail(e, expired=_tgt_expired(e))
 
 
-def _archive(clip_path, d, channel, result):
-    """提交成功后存档：视频硬链接（不多占空间，原片段被清理也还在）+ 举报信息。身份证号、姓名不存。
+def _link(src, dst):
+    try:
+        os.link(src, dst)  # 硬链接不多占空间
+    except OSError:  # 跨磁盘等情况建不了硬链接
+        shutil.copy2(src, dst)
+
+
+def _archive_open(clip_path):
+    """提交前先把视频占进存档目录：上传要等一分钟，这期间页面把视频删了就只剩个空存档。
+
+    硬链接不多占空间，原片段被清理也还在。
+    """
+    folder = os.path.join(REPORTS, time.strftime("%Y%m%d-%H%M%S_") + uuid.uuid4().hex[:6])
+    os.makedirs(folder)
+    try:
+        _link(clip_path, os.path.join(folder, "clip.mp4"))
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)  # 别留空目录
+        raise
+    return folder
+
+
+def _archive_write(folder, d, channel, result):
+    """提交成功后写举报信息。身份证号、姓名不存。
 
     举报已经提交成功了，存档出错只记日志，不能让前端以为失败而重复提交。
     """
     try:
-        folder = os.path.join(REPORTS, time.strftime("%Y%m%d-%H%M%S_") + uuid.uuid4().hex[:6])
-        os.makedirs(folder)
-        dst = os.path.join(folder, "clip.mp4")
-        try:
-            os.link(clip_path, dst)
-        except OSError:  # 跨磁盘等情况建不了硬链接
-            shutil.copy2(clip_path, dst)
         info = {k: d.get(k, "") for k in ("time", "address", "wfxw", "plate", "color", "notes",
-                                          "lng", "lat")}
+                                          "lng", "lat", "roadlist",
+                                          "sel_start", "sel_end", "vio_t")}
+        src = FILES.get(d.get("src_id") or "")
+        if src and os.path.abspath(src).startswith(UPLOADS + os.sep):
+            info["src"] = os.path.relpath(src, ROOT)  # 源视频的位置，导入时还在就能一起放回来
         info.update(channel=channel, submitted=time.strftime("%Y-%m-%d %H:%M:%S"),
                     result=result)
         with open(os.path.join(folder, "report.json"), "w", encoding="utf-8") as f:
@@ -1167,12 +1195,43 @@ def reports():
     return jsonify({"ok": True, "items": items, "total_size": sum(inodes.values())})
 
 
-@app.get("/archive/<rid>.mp4")
-def archive_video(rid):
-    p = os.path.join(_report_dir(rid), "clip.mp4")
-    if not os.path.exists(p):
-        abort(404)
-    return send_file(p, conditional=True)
+@app.post("/api/reports/<rid>/import")
+def report_import(rid):
+    """把存档的片段放回页面：硬链接一个新片段，页面上照常改完再提交。
+
+    存档里记了源视频位置；源视频还在（没被「下一条」删掉、没过 24 小时清理）就一起放回来，可以重新剪。
+    """
+    folder = _report_dir(rid)
+    clip = os.path.join(folder, "clip.mp4")
+    if not os.path.exists(clip):
+        return fail("这条存档的视频已删")
+    try:
+        with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
+            info = json.load(f)
+    except (OSError, ValueError):  # 早期提交失败留下的空目录，只有视频没记录
+        info = {}
+    src_rel = info.pop("src", "") or ""
+    src_path = os.path.join(ROOT, src_rel) if src_rel else ""
+    if src_path and not os.path.abspath(src_path).startswith(UPLOADS + os.sep):
+        src_path = ""  # 只认 uploads 里的源视频，防 report.json 里写了别的路径
+    cid = uuid.uuid4().hex
+    out = os.path.join(CLIPS, cid + ".mp4")
+    _link(clip, out)
+    FILES[cid] = out
+    touched = [out]
+    resp = {"ok": True, "id": cid, "url": f"/media/{cid}", **info}
+    if src_path and os.path.exists(src_path):
+        fid = uuid.uuid4().hex
+        src_out = os.path.join(UPLOADS, fid + os.path.splitext(src_path)[1])
+        _link(src_path, src_out)
+        FILES[fid] = src_out
+        touched.append(src_out)
+        v, a, dur = _probe(src_out)
+        resp.update(src_id=fid, src_url=f"/media/{fid}", src_name=os.path.basename(src_path),
+                    src_duration=dur, src_direct_ok=_browser_ok(v, a, src_out))
+    for p in touched:  # 硬链接沿用旧文件的时间，不改的话下次上传时会被 24 小时清理顺手删掉
+        os.utime(p)
+    return jsonify(resp)
 
 
 @app.delete("/api/reports/<rid>")
@@ -1280,16 +1339,24 @@ def wsubmit():
     path = FILES.get(d.get("clip_id"))
     if not path:
         return fail("请先生成片段")
+    folder = None
     try:
+        try:  # 上传要一分钟，先把视频占进存档，免得这期间页面删了视频就存档不全
+            folder = _archive_open(path)
+        except Exception:
+            wlog.exception("archive open failed")
         msg = shweb.submit(path, idno=d.get("idno", ""), name=d.get("name", ""),
                            when=d.get("time", ""), address=d.get("address", ""),
                            wfxw=d.get("wfxw", ""), color=d.get("color", ""),
                            plate=d.get("plate", ""), jz_plate=d.get("jz_plate", ""),
                            notes=d.get("notes", ""),
                            progress=_upload_progress("web", time.time()))
-        _archive(path, d, "web", msg)
+        if folder:  # 存档目录都没建成就只留日志，提交本身已经成功了
+            _archive_write(folder, d, "web", msg)
         return jsonify({"ok": True, "result": msg})
     except Exception as e:
+        if folder:  # 没提交成功就别留半份存档
+            shutil.rmtree(folder, ignore_errors=True)
         wlog.exception("wsubmit failed")
         return fail(e)
 

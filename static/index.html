@@ -39,6 +39,10 @@
   .drop small { color: var(--mute); }
   #videoCard.empty .drop { display: grid; }
   #videoCard.empty #leftCol > :not(.drop), #videoCard.empty .file-row { display: none; }
+  /* 存档导入的只有片段，没有源视频，别留空的播放器、时间轴和剪辑按钮 */
+  #videoCard.imported #leftCol > #video:not([src]),
+  #videoCard.imported #leftCol > #timeline,
+  #videoCard.imported #leftCol > .row { display: none; }
   #videoCard.over:not(.empty) { outline: 2px dashed var(--brand); outline-offset: -8px; }
   #addrCard, #reportCard { min-width: 0; margin-bottom: 0; }
   #probe { min-width: 0; background: #faf8f4; border: 1px solid var(--line);
@@ -670,6 +674,18 @@
   </div>
 </div>
 
+<!-- 提交成功 -->
+<div id="doneModal" class="modal">
+  <div class="modal-box">
+    <h3>提交成功</h3>
+    <div class="muted" id="doneMsg"></div>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" id="doneStay">留在当前页</button>
+      <button type="button" id="doneNext" class="primary">下一条举报（清空页面）</button>
+    </div>
+  </div>
+</div>
+
 <!-- 首次使用引导 -->
 <div id="onboardModal" class="modal">
   <div class="modal-box cfg" style="width:min(620px,92vw)">
@@ -977,7 +993,12 @@ vcard.ondrop = e => {
   if (files.length) addFiles(files);
 };
 // 没选文件、也没有在放的视频（草稿恢复时没有 File 对象）才显示拖放区
-const syncEmpty = () => $('videoCard').classList.toggle('empty', !selectedFiles.length && !$('video').getAttribute('src'));
+// 存档导入的片段没有源视频，也不能退回到拖放区
+const syncEmpty = () => {
+  const noSrc = !selectedFiles.length && !$('video').getAttribute('src');
+  $('videoCard').classList.toggle('empty', noSrc && $('clipWrap').style.display === 'none');
+  if (!noSrc) $('videoCard').classList.remove('imported');  // 又有源视频了，剪辑区恢复
+};
 $('video').addEventListener('loadedmetadata', syncEmpty);
 $('video').addEventListener('emptied', syncEmpty);
 
@@ -1494,6 +1515,7 @@ $('clipDel').onclick = async () => {
   clipId = null;
   hideClip();
   $('clip').src = '';
+  syncEmpty();  // 导入的片段删掉后没有源视频，回到拖放区
   setStatus('片段已删除，可重新生成');
 };
 
@@ -1821,7 +1843,8 @@ function setAutoTime(ms) {
 
 $('wfxwBtn').textContent = selectedWfxw || '请选择违法行为';
 
-// 视频删了，车牌/时间/颜色/违法行为和地址都属于那段视频，留着会被带进下一个视频提交。
+// 视频删了，车牌/时间/颜色和地址都属于那段视频，留着会被带进下一个视频提交。
+// 违法行为多数人连着报同一类，保留在 localStorage 里，下次默认选中并排在第一位。
 // 举报人信息、备注和历史地址不动。
 function clearReport() {
   $('plateNum').value = '';
@@ -1833,9 +1856,8 @@ function clearReport() {
   document.querySelectorAll('.color-btn').forEach(b =>
     b.classList.toggle('selected', b.dataset.color === selectedColor));
   localStorage.removeItem('shjj_color');
-  selectedWfxw = '';
-  $('wfxwBtn').textContent = '请选择违法行为';
-  localStorage.removeItem('shjj_last_wfxw');
+  selectedWfxw = localStorage.getItem('shjj_last_wfxw') || '';
+  $('wfxwBtn').textContent = selectedWfxw || '请选择违法行为';
   $('address').value = '';
   $('coords').textContent = '在地图上点选违法地点';
   bd = null; webRoad = ''; selRoad = null; candidates = [];
@@ -2609,18 +2631,109 @@ async function loadArchive() {
     const ops = document.createElement('td');
     ops.style.whiteSpace = 'nowrap';
     if (it.has_video) {
-      const a = document.createElement('a');
-      a.href = `/archive/${encodeURIComponent(it.id)}.mp4`;
-      a.target = '_blank';
-      a.textContent = '播放';
-      ops.append(a, ' ');
-      ops.appendChild(archBtn('删视频', () => archDelete([it], true)));
+      ops.appendChild(archBtn('导入页面', () => importArchive(it)));
+      ops.append(' ');
+      ops.appendChild(archBtn('删除视频', () => archDelete([it], true)));
+    } else {
+      ops.appendChild(archBtn('删除', () => archDelete([it], false)));  // 视频删了，这条只剩记录
     }
-    ops.appendChild(archBtn('删除', () => archDelete([it], false)));
     tr.appendChild(ops);
     t.appendChild(tr);
   }
   box.appendChild(t);
+}
+
+// 存档导回页面：片段和这一单的信息一起带出来，改改就能重新提交（用视频硬链接，不多占空间）
+// 源视频还在的话也一起放回来，可以重新剪片段
+async function importArchive(it) {
+  setStatus('正在导入存档…');
+  const j = await parseJson(await F('/api/reports/' + encodeURIComponent(it.id) + '/import',
+                                    { method: 'POST' }));
+  if (!j.ok) return setStatus('导入失败：' + j.error);
+  // 页面上原有的视频/片段先让位：清空后 scheduleUpload 会把服务端视频和片段一起删掉
+  selectedFiles = [];
+  restoredNames = [];
+  renderFileTiles();
+  scheduleUpload();
+  const hasSrc = !!j.src_id;
+  clipId = j.id;
+  submittedClip = null;
+  // 原来的片段区间 / 违章时刻，放回时间轴上方便对照
+  const sel = [+j.sel_start || 0, +j.sel_end || 0, +j.vio_t || 0];
+  $('clipWrap').style.display = 'block';
+  $('clipCtrl').style.display = 'flex';
+  $('clipBar').style.display = 'flex';
+  if (hasSrc) {
+    // 源视频还在：页面和刚上传时一样，可以重新剪。没有 File 对象，所以不能排序/单删
+    fileId = j.src_id;
+    $('videoCard').classList.remove('imported');
+    $('draftTip').style.display = 'none';
+    restoredNames = [j.src_name || '存档里的源视频'];
+    renderFileTiles();
+    showGps(null);  // 源视频的 GPS 轨迹没存档，要用得重新上传
+    $('useWhole').style.display = j.src_direct_ok ? '' : 'none';
+    const t = Date.parse((j.time || '').replace(' ', 'T'));
+    wallBase = t ? t - sel[2] * 1000 : null;  // 存档里的违法时间对应哪一帧
+    syncEmpty();  // 片段已经露出来了，别退回拖放区
+    playVideo(j.src_url, () => {
+      [selStart, selEnd, vioT] = sel[0] && sel[1]
+        ? sel : [duration * 0.1, duration * 0.9, duration * 0.45];
+      renderTimeline();
+    });
+  } else {
+    // 源视频已经删了或被 24 小时清理掉了，只剩片段
+    duration = 0;  // 没有源视频，时间轴不显示
+    renderTimeline();
+    clip.addEventListener('loadedmetadata', () => {  // 确认框里显示片段时长
+      selStart = 0; selEnd = clip.duration || 0;
+    }, { once: true });
+    $('videoCard').classList.add('imported');  // 藏起播放器/时间轴/剪辑按钮
+    syncEmpty();  // 片段要露出来；empty 会把整块藏回拖放区
+  }
+  $('clip').src = j.url;
+  $('clipInfo').textContent = '已从存档导入' + (j.submitted ? `（${j.submitted} 提交）` : '') +
+    (hasSrc ? '' : '，源视频已不在');
+  const plate = String(j.plate || '');
+  selectedSfjc = plate.slice(0, 1) || '沪';
+  $('sfjcBtn').textContent = selectedSfjc + ' ▾';
+  $('plateNum').value = plate.slice(1);
+  localStorage.setItem('shjj_sfjc_sel', selectedSfjc);
+  localStorage.setItem('shjj_plate', plate.slice(1));
+  setPlateColor(j.color || '蓝色');
+  if (WFXW_LIST.includes(j.wfxw)) {
+    selectedWfxw = j.wfxw;
+    localStorage.setItem('shjj_last_wfxw', j.wfxw);
+    $('wfxwBtn').textContent = j.wfxw;
+  }
+  $('time').value = (j.time || '').replace(' ', 'T');
+  autoTime = '';
+  $('notes').value = j.notes || '';
+  localStorage.setItem('shjj_notes', $('notes').value);
+  if (j.lng != null && j.lat != null) {
+    bd = { lng: +j.lng, lat: +j.lat };
+    pin(bd.lat, bd.lng);
+    $('coords').textContent = `GCJ02: ${bd.lng.toFixed(6)}, ${bd.lat.toFixed(6)}`;
+    let road = null;
+    try { road = j.roadlist ? JSON.parse(j.roadlist) : null; } catch (e) {}
+    if (road && road.ROADLIST) {  // 存档里带着提交时的交警道路，不用再联网查（要一两秒）
+      $('address').value = j.address || '';
+      localStorage.setItem('shjj_address', $('address').value);
+      candidates = [];
+      setRoad({ address: $('address').value, roadlist: road });
+      renderCandidates();
+      updateAddrState();
+    } else {  // 早期存档没存 roadlist，只能按坐标重新查
+      await pickAt(bd.lng, bd.lat);
+      if (j.address && $('address').value !== j.address) {
+        $('address').value = j.address;
+        localStorage.setItem('shjj_address', j.address);
+        updateAddrState();
+      }
+    }
+  }
+  view = 'report';
+  applyChannel();
+  setStatus('已导入存档，核对后可以重新提交');
 }
 function archBtn(label, fn) {
   const b = document.createElement('button');
@@ -2761,6 +2874,7 @@ function buildPayload() {
     time: $('time').value.replace('T', ' '),
     plate, color: selectedColor, wfxw: selectedWfxw,
     notes: $('notes').value.trim(),
+    src_id: fileId, sel_start: selStart, sel_end: selEnd, vio_t: vioT,
   };
 }
 
@@ -2774,6 +2888,7 @@ function buildWebPayload() {
     name: $('wName').value.trim(),
     idno: $('wIdno').value.trim().toUpperCase(),
     jz_plate: selectedJzProv + $('wPlateNum').value.trim().toUpperCase(),
+    src_id: fileId, sel_start: selStart, sel_end: selEnd, vio_t: vioT,
   };
 }
 
@@ -2825,6 +2940,19 @@ $('submit').onclick = () => {
   $('confirmModal').style.display = 'flex';
 };
 $('cancelSubmit').onclick = () => { $('confirmModal').style.display = 'none'; };
+$('doneStay').onclick = () => { $('doneModal').style.display = 'none'; };
+// 下一条：和删视频一样清空页面（点弹窗外区域也是这个行为）
+$('doneNext').onclick = () => {
+  $('doneModal').style.display = 'none';
+  selectedFiles = [];
+  restoredNames = [];
+  renderFileTiles();
+  scheduleUpload();  // 服务端视频和片段一起删，表单按 clearReport 清空
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
+$('doneModal').addEventListener('click', e => {
+  if (e.target === $('doneModal')) $('doneNext').click();
+});
 
 $('confirmSubmit').onclick = async () => {
   const web = channel === 'web';
@@ -2846,6 +2974,10 @@ $('confirmSubmit').onclick = async () => {
     }
     setStatus(j.ok ? '提交成功：' + (web ? j.result : '\n' + JSON.stringify(j.result, null, 2))
                    : (j.expired ? 'TGT 已失效，请到设置里重新从设备读取' : '提交失败：' + j.error));
+    if (j.ok) {
+      $('doneMsg').textContent = `${p.plate} ${p.wfxw}｜${p.time}`;
+      $('doneModal').style.display = 'flex';
+    }
   } catch (e) {
     setStatus('提交异常：' + e);
   } finally {
@@ -2855,6 +2987,7 @@ $('confirmSubmit').onclick = async () => {
 
 document.querySelectorAll('.modal').forEach(m => {
   if (m.id === 'onboardModal') return;  // 引导不能点遮罩跳过，必须选一个
+  if (m.id === 'doneModal') return;  // 点外面要走「下一条」的逻辑，不是单纯关掉
   m.addEventListener('click', e => { if (e.target === m) m.style.display = 'none'; });
 });
 </script>
