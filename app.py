@@ -34,7 +34,10 @@ import shweb
 from pick_address import (amap_candidates, convert, lmkj_post, nearby_address,
                           nearby_candidates, place, police_candidates, set_ak, set_amap_key)
 from shjj_report import (api, keygen, list_devices, pull_tgt, set_adb, upload_video,
-                         history_list, history_stat, HISTORY_TABS)
+                         history_list, history_stat, HISTORY_TABS,
+                         get_captcha as shsmy_captcha, login as shsmy_login,
+                         check_tgt as shsmy_check_tgt, refresh_device_profile,
+                         set_anonymous_id)
 from vision import (MissingOCR, MissingVCRT, crop_box, probe_vehicles,
                     read_plate_at, read_time, set_lpr_dir, warmup, _lpr_available)
 
@@ -50,8 +53,9 @@ for _d in (UPLOADS, CLIPS, PROXIES, REPORTS, PARTS):
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 DEFAULT_CONFIG = {"ffmpeg": "ffmpeg", "adb": "adb", "exiftool": "exiftool",
                   "baidu_ak": "", "amap_key": "", "lpr_dir": "", "onboarded": "",
-                  "tgt": "", "web_cookies": {}, "web_phone": "", "web_form": "",
-                  "web_info": {}, "web_history": {}}
+                  "tgt": "", "tgt_source": "", "tgt_username": "", "anonymous_id": "",
+                  "web_cookies": {},
+                  "web_phone": "", "web_form": "", "web_info": {}, "web_history": {}}
 
 
 def load_config():
@@ -76,6 +80,10 @@ if CONFIG["baidu_ak"]:
 set_amap_key(CONFIG["amap_key"])
 if CONFIG["lpr_dir"]:
     set_lpr_dir(CONFIG["lpr_dir"])
+if not CONFIG["anonymous_id"]:  # 同一台电脑一直用同一个设备 ID，只有手动重置才换
+    CONFIG["anonymous_id"] = os.urandom(8).hex()
+    save_config()
+set_anonymous_id(CONFIG["anonymous_id"])
 
 
 def _persist_web_state():
@@ -101,12 +109,30 @@ shweb.import_history(CONFIG["web_history"])
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 2 << 30  # 单次上传上限 2GB
 
+# 日志里的 TGT、密码、手机号只留头尾，中间打 *，发日志排查时不泄露凭证
+_SECRET_RE = re.compile(r"(?i)([?&](?:tgt|castgc|password|username)=)([^&\s]+)"
+                        r"|TGT-[\w.\-]+|(?<!\d)1[3-9]\d{9}(?!\d)")
+
+
+def mask_secrets(s):
+    def m(x):
+        key, v = (x.group(1), x.group(2)) if x.group(1) else ("", x.group())
+        head, tail = (3, 4) if len(v) == 11 and v.isdigit() else (4, 4)
+        return key + (v[:head] + "****" + v[-tail:] if len(v) > head + tail else "****")
+    return _SECRET_RE.sub(m, s)
+
+
+class _MaskFormatter(logging.Formatter):
+    def format(self, record):
+        return mask_secrets(super().format(record))  # 连异常堆栈一起脱敏
+
+
 # 关键流程（网页登录/提交）单独写一份文件日志，方便排查；[web]/[app] 前缀直接分通道
 _log_file = logging.FileHandler(os.path.join(ROOT, "log.log"), encoding="utf-8")
-_log_file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
+_log_file.setFormatter(_MaskFormatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
 # 提交要等一分钟左右，进度同时打到终端
 _log_term = logging.StreamHandler()
-_log_term.setFormatter(logging.Formatter("%(asctime)s [%(name)s] %(message)s", "%H:%M:%S"))
+_log_term.setFormatter(_MaskFormatter("%(asctime)s [%(name)s] %(message)s", "%H:%M:%S"))
 for _name in ("app", "web"):
     _lg = logging.getLogger(_name)
     _lg.addHandler(_log_file)
@@ -162,7 +188,8 @@ def nosniff(resp):
 # 每次 /api 调用打一行「[web]/[app] 接口 状态」，一眼看出走的是网页还是 App
 WEB_APIS = {"/api/wlogin/send", "/api/wlogin", "/api/wlogout", "/api/wroads",
             "/api/whistory", "/api/wsubmit"}
-APP_APIS = {"/api/codes", "/api/submit", "/api/tgt", "/api/devices"}
+APP_APIS = {"/api/codes", "/api/submit", "/api/tgt", "/api/devices",
+            "/api/tgt_check", "/api/tgt_captcha", "/api/tgt_login", "/api/reset_device_id"}
 
 
 @app.before_request
@@ -662,7 +689,7 @@ def fail(msg, code=200, **extra):
 def _tgt_expired(e):
     s = str(e)
     return any(k in s for k in ("登录", "失效", "过期", "未登录", "token", "TGT",
-                                "CASTGC", "认证", "授权", "401", "403"))
+                                "CASTGC", "认证", "授权", "401", "403", "tgt_username"))
 
 
 @app.get("/")
@@ -945,8 +972,12 @@ def get_config():
 def set_config():
     d = request.get_json(force=True)
     for k in DEFAULT_CONFIG:
-        if k in d and k not in ("web_cookies", "web_phone", "web_info"):
+        if k in d and k not in ("web_cookies", "web_phone", "web_info", "anonymous_id"):
             CONFIG[k] = str(d[k] or "").strip()
+    if "tgt" in d and "tgt_source" not in d:
+        CONFIG["tgt_source"] = "手动填写" if CONFIG["tgt"] else ""
+    if "tgt" in d and "tgt_username" not in d:
+        CONFIG["tgt_username"] = ""
     if not CONFIG["ffmpeg"]:
         CONFIG["ffmpeg"] = DEFAULT_CONFIG["ffmpeg"]
     if not CONFIG["adb"]:
@@ -972,15 +1003,88 @@ def tgt():
     try:
         serial = request.args.get("serial", "").strip()
         if not serial:
-            devs = list_devices()
+            try:
+                devs = list_devices()
+            except Exception as e:
+                return fail(e, need_login=True)
             if not devs:
-                raise RuntimeError("没有检测到 adb 设备")
+                return fail("没有检测到 adb 设备", need_login=True)
             serial = devs[0]["serial"]
+        refresh_device_profile(serial)
         t = pull_tgt(serial)
-        if t:  # 读一次就存下来，下次不用再连 adb
+        if not t:
+            return fail("设备上没有找到随申办登录凭证，请先在手机上登录随申办", need_login=True)
+        try:
+            shsmy_check_tgt(t)
+        except Exception as e:
+            return fail("从设备读取到的凭证已失效，请登录随申办：" + str(e),
+                        expired=_tgt_expired(e), need_login=True)
+        CONFIG["tgt"] = t  # 读一次就存下来，下次不用再连 adb
+        CONFIG["tgt_source"] = "adb"
+        CONFIG["tgt_username"] = ""
+        save_config()
+        return jsonify({"ok": True, "tgt": t, "valid": True, "source": "adb"})
+    except Exception as e:
+        return fail(e, need_login=True)
+
+
+@app.get("/api/tgt_check")
+def tgt_check():
+    """只校验已保存的 TGT；不收参数，免得 TGT 出现在 URL 里。"""
+    if not CONFIG["tgt"]:
+        return fail("缺少随申办登录凭证，请登录随申办", need_login=True)
+    try:
+        shsmy_check_tgt(CONFIG["tgt"], CONFIG["tgt_username"] or None)
+        return jsonify({"ok": True, "valid": True})
+    except Exception as e:
+        return fail(e, expired=_tgt_expired(e), need_login=True)
+
+
+@app.post("/api/reset_device_id")
+def reset_device_id():
+    """设备 ID 被风控时手动换一个；换完需要重新登录随申办。"""
+    CONFIG["anonymous_id"] = os.urandom(8).hex()
+    save_config()
+    set_anonymous_id(CONFIG["anonymous_id"])
+    return jsonify({"ok": True, "anonymous_id": CONFIG["anonymous_id"]})
+
+
+@app.post("/api/tgt_captcha")
+def tgt_captcha():
+    try:
+        d = shsmy_captcha()
+        return jsonify({"ok": True, "uuid": d.get("uuid"), "imgCode": d.get("imgCode"),
+                        "image": d.get("data")})
+    except Exception as e:
+        return fail(e)
+
+
+@app.post("/api/tgt_login")
+def tgt_login():
+    d = request.get_json(force=True) or {}
+    username = (d.get("username") or "").strip()
+    password = d.get("password") or ""
+    if not username or not password:
+        return fail("请输入随申办账号和密码")
+    try:
+        r = shsmy_login(username, password, d.get("code") or "", d.get("uuid") or "")
+        if str(r.get("code")) == "0000" and r.get("data") and r["data"].get("CASTGC"):
+            t = r["data"]["CASTGC"].get("value")
             CONFIG["tgt"] = t
+            CONFIG["tgt_source"] = "手机号登录"
+            CONFIG["tgt_username"] = r["data"].get("username") or ""
             save_config()
-        return jsonify({"ok": True, "tgt": t})
+            return jsonify({"ok": True, "tgt": t, "username": r["data"].get("username"),
+                            "source": "手机号登录"})
+        return jsonify({
+            "ok": False,
+            "error": r.get("msg") or "登录失败",
+            "code": r.get("code"),
+            "need_code": str(r.get("needCode")) == "1",
+            "lockstatus": r.get("lockstatus"),
+            "valiCode": r.get("valiCode"),
+            "weakPassword": r.get("weakPassword"),
+        })
     except Exception as e:
         return fail(e)
 

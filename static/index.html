@@ -286,6 +286,7 @@
   .login input { width: 124px; padding: 6px 10px; }
   .login #wCode { width: 92px; }
   .login button { padding: 5px 12px; font-size: 13px; }
+  #tgtCard input { flex: 0 0 170px; min-width: 0; }  /* 别跟 .row 默认一样撑满整行 */
   #wState { font-size: 12px; color: var(--mute); margin: 0 4px 0 0; white-space: nowrap; }
   .cfg label { display: block; margin-top: 10px; color: var(--sub); }
   .cfg input { width: 100%; margin-top: 4px; }
@@ -405,23 +406,41 @@
 
 
 <section class="card appOnly" id="tgtCard">
-  <div class="row" style="margin-top:0;align-items:baseline">
+  <div class="row" style="margin-top:0">
     <h2 style="margin:0;white-space:nowrap">随申办登录凭证</h2>
-    <span class="warn" style="font-size:12px">⚠ 需先用 adb 连接手机，手机需已 root 且随申办 App 已登录（用于读取登录凭证 TGT）。</span>
+    <span id="tgtCheckState" class="muted">未检测</span>
+    <span id="tgtSource" class="muted"></span>
   </div>
   <div class="row">
-    <input id="cfgTgt" placeholder="粘贴 CASTGC / TGT-..." style="flex:1">
-    <button type="button" id="tgtSave">保存</button>
+    <input id="tgtUser" placeholder="随申办手机号 / 账号" autocomplete="username">
+    <input id="tgtPass" type="password" placeholder="登录密码" autocomplete="current-password">
+    <span id="tgtCaptchaRow" class="row" style="margin:0;display:none">
+      <input id="tgtCaptcha" placeholder="图形验证码" style="flex-basis:110px">
+      <img id="tgtCaptchaImg" alt="验证码，点击刷新" title="点击刷新" style="height:34px;cursor:pointer">
+    </span>
+    <button type="button" id="tgtLoginBtn">登录随申办</button>
+    <button type="button" id="tgtMoreBtn" class="ghost">更多 ▾</button>
+    <span id="tgtLoginMsg" class="muted"></span>
   </div>
-  <div class="row">
-    <input id="cfgSerial" placeholder="adb 设备序列号（可选）" style="flex:0 0 220px">
-    <button type="button" id="cfgPullTgt">从设备读取</button>
-    <button type="button" id="devRefresh">查看设备</button>
-    <span class="muted">需 adb 连接已 root 且随申办已登录的手机</span>
+  <div id="tgtMoreBox" style="margin-top:6px;display:none">
+    <div class="row">
+      <input id="cfgTgt" placeholder="粘贴 CASTGC / TGT-..." style="flex-basis:340px">
+      <button type="button" id="tgtSave">保存</button>
+    </div>
+    <div class="row">
+      <input id="cfgSerial" placeholder="adb 设备序列号（可选）">
+      <button type="button" id="cfgPullTgt">从设备读取</button>
+      <button type="button" id="devRefresh">查看设备</button>
+      <span class="muted">需 adb 连接已 root 且随申办已登录的手机</span>
+    </div>
+    <div id="devInfo" class="muted" style="margin-top:4px"></div>
+    <div class="row">
+      <span class="muted">设备 ID：<span id="anonId">—</span></span>
+      <button type="button" id="anonIdReset" class="ghost">重置设备 ID</button>
+      <span class="muted">账号被风控时再用，重置后需重新登录</span>
+    </div>
+    <div class="muted" style="margin-top:6px">TGT 只保存在本机（config.json），刷新或重启后自动带出。</div>
   </div>
-  <div id="devInfo" class="muted" style="margin-top:4px"></div>
-  <div class="muted" style="margin-top:6px">随申办网页版已不支持登录，CASTGC 只能从已登录的 App/模拟器里取；
-    TGT 只保存在本机（config.json），刷新或重启后自动带出。</div>
 </section>
 
 <div id="mainRow">
@@ -550,7 +569,7 @@
         </label>
       </div>
       <div class="row appOnly">
-        <span id="tgtState" class="muted">TGT：未设置（点右上角「设置」获取）</span>
+        <span id="tgtState" class="muted">TGT：未设置（请登录随申办或从设备读取）</span>
       </div>
       <div class="act"><button id="submit" class="primary">立即举报</button></div>
     </section>
@@ -581,7 +600,7 @@
 </section>
 <section class="card">
   <h2>APP 记录 <span id="ahistTotal" class="muted"></span></h2>
-  <div class="muted">App 接口一次返回 20 条，点「下一页」加载；切回看过的页不会重新请求。需要先在设置里填 TGT。</div>
+  <div class="muted">App 接口一次返回 20 条，点「下一页」加载；切回看过的页不会重新请求。需要先登录随申办或从设备读取 TGT。</div>
   <div class="row" id="ahistTabs">
     <button type="button" class="tab ahist-tab active" data-tab="已采纳">已采纳</button>
     <button type="button" class="tab ahist-tab" data-tab="未采纳">未采纳</button>
@@ -926,6 +945,7 @@ try {
 
 localStorage.removeItem('shjj_tgt');  // 旧版本残留在浏览器里的票据
 let tgtValue = '';                    // 只存内存，不落盘
+let tgtSource = '';                   // 凭证来源：adb / 手机号登录 / 手动填写
 $('plateNum').value = localStorage.getItem('shjj_plate') || '';
 $('notes').value = localStorage.getItem('shjj_notes') || '';
 $('wName').value = localStorage.getItem('shjj_wname') || '';
@@ -1947,9 +1967,13 @@ $('sfjcClose').onclick = () => { $('sfjcModal').style.display = 'none'; };
 /* ---- 设置 ---- */
 function setTgt(v) {
   tgtValue = (v || '').trim();
+  tgtValidated = false;
+  tgtSource = '';
   $('cfgTgt').value = tgtValue;
   $('tgtState').textContent = tgtValue
-    ? 'TGT：已设置（' + tgtValue.slice(0, 8) + '…）' : 'TGT：未设置（请在上方填写或从设备读取）';
+    ? 'TGT：已设置（' + tgtValue.slice(0, 8) + '…）' : 'TGT：未设置（请登录随申办或从设备读取）';
+  if ($('tgtCheckState')) $('tgtCheckState').textContent = tgtValue ? '未检测' : '未设置';
+  if ($('tgtSource')) $('tgtSource').textContent = '';
 }
 async function parseJson(r) {
   const t = await r.text();
@@ -2216,23 +2240,162 @@ document.querySelectorAll('.browseBtn').forEach(btn => {
     }
   };
 });
+let tgtValidated = false;
+function setTgtCheckState(text) {
+  const el = $('tgtCheckState');
+  if (el) el.textContent = text;
+}
+function setTgtSource(src) {
+  tgtSource = src || '';
+  const el = $('tgtSource');
+  if (el) el.textContent = tgtSource ? '来源：' + tgtSource : '';
+}
+async function validateTgt() {  // 后端校验的是已存进 config.json 的那个
+  if (!tgtValue) return false;
+  setTgtCheckState('检测中…');
+  try {
+    const j = await parseJson(await F('/api/tgt_check'));
+    if (j.ok) {
+      setTgtCheckState('TGT 有效');
+      setTgtSource(tgtSource || '未知');
+      tgtValidated = true;
+      return true;
+    }
+    setTgtCheckState('TGT 已失效，请登录随申办');
+    setTgtSource('');
+    tgtValidated = false;
+    return false;
+  } catch (e) {
+    setTgtCheckState('检测失败：' + e);
+    setTgtSource('');
+    tgtValidated = false;
+    return false;
+  }
+}
+let ensuring = null;  // 连点 App 标签时别同时跑好几次 adb
+function ensureTgt() {
+  return ensuring ||= (async () => {
+    // 先用已保存的（大部分人是手机号登录），失效了再试 adb
+    if (await validateTgt()) return true;
+    setTgtCheckState('尝试从设备读取…');
+    try {
+      const serial = $('cfgSerial').value.trim();
+      const j = await parseJson(await F('/api/tgt' + (serial ? '?serial=' + encodeURIComponent(serial) : '')));
+      if (j.ok && j.tgt) {
+        setTgt(j.tgt);
+        setTgtSource(j.source || 'adb');
+        setTgtCheckState('TGT 有效（来自 adb）');
+        tgtValidated = true;
+        return true;
+      }
+    } catch (e) {}
+    setTgtCheckState('未获取到有效凭证，请登录随申办');
+    setTgtSource('');
+    return false;
+  })().finally(() => { ensuring = null; });
+}
+let tgtCaptchaUuid = '';
+async function refreshTgtCaptcha() {
+  $('tgtLoginMsg').textContent = '';
+  try {
+    const j = await parseJson(await F('/api/tgt_captcha', { method: 'POST',
+      headers: {'Content-Type':'application/json'}, body: '{}' }));
+    if (!j.ok) { $('tgtLoginMsg').textContent = '获取验证码失败：' + j.error; return null; }
+    tgtCaptchaUuid = j.uuid || '';
+    $('tgtCaptchaRow').style.display = '';
+    $('tgtCaptchaImg').src = 'data:image/jpeg;base64,' + (j.image || '');
+    $('tgtCaptcha').value = '';
+    $('tgtCaptcha').focus();
+    return j;
+  } catch (e) {
+    $('tgtLoginMsg').textContent = '获取验证码失败：' + e;
+    return null;
+  }
+}
+async function doTgtLogin(code, uuid) {
+  const username = $('tgtUser').value.trim();
+  const password = $('tgtPass').value;
+  if (!username || !password) { $('tgtLoginMsg').textContent = '请输入随申办账号和密码'; return null; }
+  return parseJson(await F('/api/tgt_login', { method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ username, password, code: code || '', uuid: uuid || '' }) }));
+}
+$('tgtLoginBtn').onclick = async () => {
+  $('tgtLoginMsg').textContent = '登录中…';
+  try {
+    const j = await doTgtLogin($('tgtCaptcha').value.trim(), tgtCaptchaUuid);
+    if (!j) return;
+    if (j.ok) {
+      setTgt(j.tgt);
+      setTgtSource(j.source || '手机号登录');
+      setTgtCheckState('TGT 有效');
+      $('tgtLoginMsg').textContent = '登录成功';
+      $('tgtPass').value = '';
+      $('tgtCaptcha').value = '';
+      $('tgtCaptchaRow').style.display = 'none';
+      tgtValidated = true;
+      setStatus('随申办登录成功');
+    } else if (j.need_code) {
+      const cap = await refreshTgtCaptcha();
+      if (!cap) return;
+      $('tgtLoginMsg').textContent = /验证码/.test(j.error || '') ? j.error : '请输入图形验证码';
+    } else {
+      $('tgtLoginMsg').textContent = j.error || '登录失败';
+    }
+  } catch (e) { $('tgtLoginMsg').textContent = '登录失败：' + e; }
+};
+['tgtUser', 'tgtPass', 'tgtCaptcha'].forEach(id => {
+  const el = $(id);
+  if (el) el.addEventListener('input', () => {
+    if ($('tgtLoginMsg').textContent && $('tgtLoginMsg').textContent !== '登录中…')
+      $('tgtLoginMsg').textContent = '';
+  });
+});
+$('tgtCaptchaImg').onclick = refreshTgtCaptcha;
+$('tgtMoreBtn').onclick = () => {
+  const box = $('tgtMoreBox');
+  const show = box.style.display === 'none';
+  box.style.display = show ? '' : 'none';
+  $('tgtMoreBtn').textContent = show ? '收起 ▴' : '更多 ▾';
+};
+$('anonIdReset').onclick = async () => {
+  if (!confirm('重置后服务器会把这台电脑当成一部新手机，需要重新登录随申办。确定重置？')) return;
+  try {
+    const j = await parseJson(await F('/api/reset_device_id', { method: 'POST' }));
+    if (!j.ok) return setStatus('重置失败：' + j.error);
+    $('anonId').textContent = j.anonymous_id;
+    setTgtCheckState('设备 ID 已重置，请重新登录随申办');
+    setStatus('设备 ID 已重置');
+  } catch (e) { setStatus('重置失败：' + e); }
+};
 $('cfgPullTgt').onclick = async () => {
   const serial = $('cfgSerial').value.trim();
   setStatus('从设备读取 TGT…');
+  setTgtCheckState('从设备读取…');
   const r = await F('/api/tgt' + (serial ? '?serial=' + encodeURIComponent(serial) : ''));
-  const j = await r.json();
-  if (!j.ok || !j.tgt) { setStatus('读取失败：' + (j.error || '未找到 TGT')); return; }
-  $('cfgTgt').value = j.tgt;
+  const j = await parseJson(r);
+  if (!j.ok || !j.tgt) {
+    setStatus('读取失败：' + (j.error || '未找到 TGT'));
+    setTgtCheckState(j.need_login ? '设备凭证无效，请登录随申办' : '未读取到凭证');
+    setTgtSource('');
+    return;
+  }
   setTgt(j.tgt);
-  await F('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ tgt: j.tgt }) });  // 存进 config.json，重启后不用重读
+  setTgtSource(j.source || 'adb');
+  setTgtCheckState('TGT 有效（来自 adb）');
+  tgtValidated = true;
   setStatus('已读取 TGT');
 };
 $('tgtSave').onclick = async () => {
   setTgt($('cfgTgt').value);
-  const j = await (await F('/api/config', { method: 'POST',
-    headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tgt: tgtValue }) })).json();
-  setStatus(j.ok ? 'TGT 已保存' : '保存失败：' + j.error);
+  const j = await parseJson(await F('/api/config', { method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ tgt: tgtValue, tgt_source: tgtValue ? '手动填写' : '' }) }));
+  if (!j.ok) return setStatus('保存失败：' + j.error);
+  setTgtSource(tgtValue ? '手动填写' : '');
+  setStatus('TGT 已保存');
+  if (tgtValue) await validateTgt();
+  else { setTgtCheckState('未设置'); setTgtSource(''); }
 };
 $('devRefresh').onclick = async () => {
   $('devInfo').textContent = '读取设备…';
@@ -2256,7 +2419,7 @@ function fetchCodes() {
       const r = await F('/api/codes', { method: 'POST', headers: {'Content-Type':'application/json'},
         body: JSON.stringify({ tgt: tgtValue }) });
       const j = await r.json();
-      if (!j.ok) throw new Error(j.expired ? 'TGT 已失效，请到设置里重新从设备读取' : j.error);
+      if (!j.ok) throw new Error(j.expired ? 'TGT 已失效，请登录随申办' : j.error);
       WFXW_LIST = j.items.map(x => x.DMMS);
       SFJC_LIST = j.sfjc.map(x => x.DMMS);
       localStorage.setItem('shjj_wfxw', JSON.stringify(WFXW_LIST));
@@ -2359,6 +2522,7 @@ function applyChannel() {
 }
 $('tabApp').onclick = () => {
   channel = 'app'; view = 'report'; localStorage.setItem('shjj_channel', 'app'); applyChannel();
+  if (!tgtValidated) ensureTgt();
 };
 $('tabWeb').onclick = () => {
   channel = 'web'; view = 'report'; localStorage.setItem('shjj_channel', 'web'); applyChannel();
@@ -2503,7 +2667,7 @@ async function loadAppHistory(page, force) {
     const j = await parseJson(await F('/api/ahistory?' +
       new URLSearchParams({ tab: ahistTab, page: String(page) })));
     if (!j.ok) {
-      box.textContent = '加载失败：' + (j.expired ? 'TGT 已失效，请到设置里重新读取' : j.error);
+      box.textContent = '加载失败：' + (j.expired ? 'TGT 已失效，请登录随申办' : j.error);
       return;
     }
     c.pages[page] = j.videoResult || [];
@@ -2792,9 +2956,11 @@ checkTools();  // 页面加载就检查一次，ffmpeg 缺失时设置标签显�
 (async () => {
   try {
     const c = await (await F('/api/config')).json();
-    if (c.ok && c.tgt) setTgt(c.tgt);  // 上次保存的 TGT，重启浏览器也不用重填
+    if (c.ok && c.tgt) { setTgt(c.tgt); setTgtSource(c.tgt_source || ''); }  // 上次保存的 TGT，重启浏览器也不用重填
+    if (c.ok) $('anonId').textContent = c.anonymous_id || '—';
     if (c.ok) obMode = c.onboarded;
     if (c.ok && !c.onboarded) showOnboard();  // 没选过使用方式就弹引导，必须选一个才能关
+    if (channel === 'app') ensureTgt();  // 进入 App 举报页先验证凭证，失效则提示登录
   } catch (e) {}
 })();
 
@@ -2973,7 +3139,7 @@ $('confirmSubmit').onclick = async () => {
       releaseAllParts();
     }
     setStatus(j.ok ? '提交成功：' + (web ? j.result : '\n' + JSON.stringify(j.result, null, 2))
-                   : (j.expired ? 'TGT 已失效，请到设置里重新从设备读取' : '提交失败：' + j.error));
+                   : (j.expired ? 'TGT 已失效，请登录随申办' : '提交失败：' + j.error));
     if (j.ok) {
       $('doneMsg').textContent = `${p.plate} ${p.wfxw}｜${p.time}`;
       $('doneModal').style.display = 'flex';

@@ -10,5 +10,6 @@ apk/
 *.pt
 config.json
 address.json
+.ua_profile.json
 *.log
 .DS_Store

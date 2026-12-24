@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import random
+import re
 import shlex
 import shutil
 import sqlite3
@@ -32,18 +33,57 @@ APPS = "https://apps.eshimin.com"
 KEYGEN = "https://api.eshimin.com/api/rsa/keygen"
 KEYGEN_APPS = "https://apps.eshimin.com/policeItem/rsa/keygen"  # ce 封装用这套
 IV = b"E08ADE2699714B87"
-UA_H5 = ("Mozilla/5.0 (Linux; Android 15; 2211133C Build/AQ3A.240912.001; wv) "
-         "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.260 "
-         "Mobile Safari/537.36  OS/Android:15 Brand/Xiaomi:2211133C Display/1080*2252 "
-         "EshiminApp/8.2.2 smyapp/EshiminApp")
+LOGIN_URL = "https://api.eshimin.com/api/security/account/newcas_login"
+CAPTCHA_URL = "https://api.eshimin.com/api/v5/account/newgetvalidcodeByEnvelope"
+ANONYMOUS_ID = os.urandom(8).hex()  # 设备匿名 ID；app.py 启动时用 config.json 里固定的那个覆盖
 PKG = "mobi.w3studio.apps.android.shsmy.phone"
 COOKIES_PATH = f"/data/data/{PKG}/app_webview/Default/Cookies"
 ADB = "adb"  # 可在设置里改成完整路径
+
+# UA 用的机型信息：优先 adb 真机，其次上次保存的，最后从池子里随机挑一个
+_UA_PROFILE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                ".ua_profile.json")
+_FALLBACK_PROFILE = {
+    "brand": "Android", "model": "Android", "android": "14",
+    "build": "UKQ1.230804.001", "width": "1080", "height": "2400",
+    "version": "8.2.2", "webview": "131.0.6778.260",
+}
+_PROFILE_POOL = [
+    {"brand": "Xiaomi", "model": "2211133C", "android": "15", "build": "AQ3A.240912.001",
+     "width": "1080", "height": "2252", "version": "8.2.2", "webview": "131.0.6778.260"},
+    {"brand": "Xiaomi", "model": "23127PN0CC", "android": "14", "build": "UKQ1.230804.001",
+     "width": "1200", "height": "2670", "version": "8.2.2", "webview": "131.0.6778.260"},
+    {"brand": "HUAWEI", "model": "ALN-AL00", "android": "12", "build": "HUAWEIALN-AL00",
+     "width": "1260", "height": "2720", "version": "8.2.2", "webview": "130.0.6723.106"},
+    {"brand": "OPPO", "model": "PHB110", "android": "14", "build": "UKQ1.230924.001",
+     "width": "1240", "height": "2772", "version": "8.2.2", "webview": "130.0.6723.106"},
+    {"brand": "vivo", "model": "V2309A", "android": "14", "build": "UP1A.231005.007",
+     "width": "1260", "height": "2800", "version": "8.2.2", "webview": "129.0.6668.100"},
+    {"brand": "HONOR", "model": "PGT-AN10", "android": "14", "build": "HONORPGT-AN10",
+     "width": "1224", "height": "2700", "version": "8.2.2", "webview": "129.0.6668.100"},
+    {"brand": "samsung", "model": "SM-S9180", "android": "14", "build": "UP1A.231005.007",
+     "width": "1440", "height": "3088", "version": "8.2.2", "webview": "128.0.6613.127"},
+    {"brand": "OnePlus", "model": "PJD110", "android": "14", "build": "UKQ1.230924.001",
+     "width": "1264", "height": "2780", "version": "8.2.2", "webview": "131.0.6778.260"},
+    {"brand": "realme", "model": "RMX3888", "android": "14", "build": "UKQ1.230924.001",
+     "width": "1264", "height": "2780", "version": "8.2.2", "webview": "128.0.6613.127"},
+    {"brand": "Xiaomi", "model": "23049RAD8C", "android": "14", "build": "UKQ1.230804.001",
+     "width": "1220", "height": "2712", "version": "8.2.2", "webview": "127.0.6533.103"},
+]
+_UA_CACHE = {}
+_UA_FAIL_AT = 0.0
+_RANDOM_PROFILE = None
+_AUTO_PROFILE = None
 
 
 def set_adb(path):
     global ADB
     ADB = (path or "").strip().strip('"').strip("'") or "adb"
+
+
+def set_anonymous_id(v):
+    global ANONYMOUS_ID
+    ANONYMOUS_ID = v
 
 
 def _su(serial, cmd, timeout=20):
@@ -167,6 +207,129 @@ def list_devices():
     return devices
 
 
+def _adb_profile(serial=None):
+    """从 adb 设备读 UA 需要的机型信息；没有设备/读不到返回 None。"""
+    global _UA_FAIL_AT
+    if serial is None:
+        if time.time() - _UA_FAIL_AT < 30:
+            return None
+        try:
+            devs = list_devices()
+        except Exception:
+            _UA_FAIL_AT = time.time()
+            return None
+        if not devs:
+            _UA_FAIL_AT = time.time()
+            return None
+        serial = devs[0]["serial"]
+    if serial in _UA_CACHE:
+        return _UA_CACHE[serial]
+    cmd = (
+        "echo B=$(getprop ro.product.brand); "
+        "echo M=$(getprop ro.product.model); "
+        "echo A=$(getprop ro.build.version.release); "
+        "echo I=$(getprop ro.build.id); "
+        "echo S=$(wm size | head -1); "
+        f"echo V=$(dumpsys package {PKG} | grep -m1 versionName); "
+        "echo W=$(dumpsys webviewupdate | grep -m1 'Current WebView package')"
+    )
+    try:
+        p = subprocess.run([ADB, "-s", serial, "shell", cmd],
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=15)
+    except Exception:
+        return None
+    raw = {}
+    for line in p.stdout.splitlines():
+        line = line.strip()
+        if len(line) >= 2 and line[1] == "=" and line[0] in "BMAISVW":
+            raw[line[0]] = line[2:].strip()
+    info = {}
+    if raw.get("B"): info["brand"] = raw["B"]
+    if raw.get("M"): info["model"] = raw["M"]
+    if raw.get("A"): info["android"] = raw["A"]
+    if raw.get("I"): info["build"] = raw["I"]
+    m = re.search(r"(\d+)x(\d+)", raw.get("S", ""))
+    if m:
+        info["width"], info["height"] = m.group(1), m.group(2)
+    m = re.search(r"versionName=([^\s]+)", raw.get("V", ""))
+    if m:
+        info["version"] = m.group(1)
+    m = re.findall(r"\([^()]*,\s*([^()]+)\)", raw.get("W", ""))
+    if m:
+        info["webview"] = m[-1].strip()
+    if len(info) < 3:
+        return None
+    _UA_CACHE[serial] = info
+    return info
+
+
+def _load_saved_profile():
+    try:
+        with open(_UA_PROFILE_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and d.get("model"):
+            return d
+    except Exception:
+        pass
+    return None
+
+
+def _save_profile(prof):
+    try:
+        with open(_UA_PROFILE_PATH, "w", encoding="utf-8") as f:
+            json.dump(prof, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def device_profile(serial=None):
+    global _RANDOM_PROFILE, _AUTO_PROFILE
+    if serial is None and _AUTO_PROFILE is not None:
+        return dict(_AUTO_PROFILE)
+    prof = _adb_profile(serial)
+    if prof:
+        merged = dict(_FALLBACK_PROFILE)
+        merged.update(prof)
+        _save_profile(merged)
+        _AUTO_PROFILE = merged
+        return dict(merged)
+    saved = _load_saved_profile()
+    if saved:
+        merged = dict(_FALLBACK_PROFILE)
+        merged.update(saved)
+        if serial is None:
+            _AUTO_PROFILE = merged
+        return dict(merged)
+    if _RANDOM_PROFILE is None:
+        _RANDOM_PROFILE = dict(random.choice(_PROFILE_POOL))
+        _save_profile(_RANDOM_PROFILE)
+    if serial is None:
+        _AUTO_PROFILE = dict(_RANDOM_PROFILE)
+    return dict(_RANDOM_PROFILE)
+
+
+def refresh_device_profile(serial=None):
+    """adb 连上后强制刷新 UA 机型信息。"""
+    global _AUTO_PROFILE
+    _AUTO_PROFILE = None
+    return device_profile(serial)
+
+
+def app_user_agent(serial=None):
+    p = device_profile(serial)
+    return (f"OS/Android:{p['android']} Brand/{p['brand']}:{p['model']} "
+            f"Display/{p['width']}*{p['height']} EshiminApp/{p['version']}")
+
+
+def h5_user_agent(serial=None):
+    p = device_profile(serial)
+    return (f"Mozilla/5.0 (Linux; Android {p['android']}; {p['model']} "
+            f"Build/{p['build']}; wv) AppleWebKit/537.36 (KHTML, like Gecko) "
+            f"Version/4.0 Chrome/{p['webview']} Mobile Safari/537.36  "
+            f"OS/Android:{p['android']} Brand/{p['brand']}:{p['model']} "
+            f"Display/{p['width']}*{p['height']} EshiminApp/{p['version']} smyapp/EshiminApp")
+
+
 def _copy_tgt(serial):
     err = None
     for _ in range(2):
@@ -203,7 +366,7 @@ def keygen(base=KEYGEN):
     v = "0" + "".join(str(random.randint(0, 9)) for _ in range(16))
     r = requests.post(base, data={"v": v}, timeout=20, headers={
         "Origin": APPS, "Referer": APPS + "/", "X-Requested-With": PKG,
-        "User-Agent": UA_H5,
+        "User-Agent": h5_user_agent(),
     })
     j = r.json()
     if j.get("code") != 200:
@@ -260,7 +423,7 @@ def _api_data(tgt, path, payload, keygen_base):
     form, key = encrypted_form(json.dumps(payload, separators=(",", ":")), pub, exp)
     r = requests.post(APPS + path, data=form, timeout=30, headers={
         "CASTGC": tgt, "Content-Type": "application/x-www-form-urlencoded",
-        "referer": APPS, "origin": APPS, "User-Agent": UA_H5,
+        "referer": APPS, "origin": APPS, "User-Agent": h5_user_agent(),
     })
     j = r.json()
     if not j.get("data"):
@@ -292,6 +455,95 @@ def history_list(tgt, sjlx="2", pageno=1, page_size=20):
     return _api_data(tgt, "/smykeyMoveCar/moveCar/lsjbcx",
                      {"pageSize": str(page_size), "sjlx": str(sjlx),
                       "pageno": str(pageno)}, KEYGEN)
+
+
+def java_url_encode(s):
+    """和 Java URLEncoder.encode(s, "utf-8") 对齐：空格变 +，~ 也要编码。"""
+    return urllib.parse.quote_plus(s, safe="*").replace("~", "%7E")
+
+
+def _envelope_request(url, payload, headers, keygen_base=KEYGEN):
+    for attempt in range(2):
+        pub, exp = keygen(keygen_base)
+        form, key = encrypted_form(json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
+                                   pub, exp)
+        r = requests.post(url, data=form, timeout=30, headers=headers)
+        j = r.json()
+        if j.get("data"):
+            return json.loads(aes_decrypt(key, j["data"]))
+        # 公钥过期是外层明文 {"msg":"密钥已过期,请重新获取","success":203}，换一把重试一次
+        if attempt == 0 and str(j.get("success")) == "203":
+            continue
+        raise RuntimeError(f"{url} failed: {j.get('msg') or j}")
+
+
+def _app_headers(tgt=""):
+    p = device_profile()  # 版本号和 UA 取自同一份机型信息，不能前后矛盾
+    return {
+        "User-Agent": app_user_agent(),
+        "system-version": p["android"],
+        "eshimin-version": p["version"],
+        "anonymousId": ANONYMOUS_ID,
+        "CASTGC": tgt,
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+
+
+def get_captcha():
+    """获取图形验证码图片和 uuid（imgFlag=True，和 App 正常模式一致）。"""
+    inner = _envelope_request(CAPTCHA_URL, {"imgFlag": True}, _app_headers())
+    if str(inner.get("code")) != "200":
+        raise RuntimeError(inner.get("msg") or "获取验证码失败")
+    return inner
+
+
+def login(username, password, code="", uuid=""):
+    """随申办账号密码登录，返回解密后的业务 JSON。
+
+    成功：code == "0000"，data.CASTGC.value 就是 TGT；
+    需要图形验证码：needCode == "1"。
+    """
+    payload = {
+        "username": username,
+        "code": code,
+        "uuid": uuid,
+        "password": java_url_encode(password),
+    }
+    return _envelope_request(LOGIN_URL, payload, _app_headers())
+
+
+def _basic_info(tgt, username):
+    """随申办个人信息页请求（需要 username）。"""
+    pub, exp = keygen()
+    payload = json.dumps({"username": username}, separators=(",", ":"), ensure_ascii=False)
+    form, key = encrypted_form(payload, pub, exp)
+    r = requests.post("https://api.eshimin.com/api/v5/account/basicInfo", data=form,
+                      timeout=30, headers=_app_headers(tgt))
+    j = r.json()
+    if not j.get("data"):
+        raise RuntimeError(j.get("msg") or "basicInfo failed")
+    inner = json.loads(aes_decrypt(key, j["data"]))
+    if inner.get("success"):
+        return inner
+    raise RuntimeError(inner.get("msg") or "basicInfo failed")
+
+
+def check_tgt(tgt, username=None):
+    """验证 TGT 是否有效；无效会抛异常。
+
+    有 username 时优先用随申办个人信息页 basicInfo；没有（比如 adb 读到的 TGT）时
+    退回历史举报-审核中页 lsjbcx。reportCode 不校验 TGT，不能用。
+    """
+    if username:
+        try:
+            _basic_info(tgt, username)
+            return True
+        except Exception as e:
+            # TGT 本身无效就不用再查历史举报页了
+            if any(k in str(e) for k in ("tgt_username", "过期", "登录", "失效")):
+                raise
+    history_list(tgt, HISTORY_TABS["审核中"], 1, 1)
+    return True
 
 
 def upload_video(path, signature, web=False, progress=None):
