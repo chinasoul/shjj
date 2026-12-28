@@ -288,6 +288,8 @@
   .login button { padding: 5px 12px; font-size: 13px; }
   #tgtCard input { flex: 0 0 170px; min-width: 0; }  /* 别跟 .row 默认一样撑满整行 */
   #wState { font-size: 12px; color: var(--mute); margin: 0 4px 0 0; white-space: nowrap; }
+  #wState.ok, #tgtCheckState.ok, #tgtState.ok { color: var(--green); }
+  #wState.bad, #tgtCheckState.bad, #tgtState.bad { color: var(--red); }
   .cfg label { display: block; margin-top: 10px; color: var(--sub); }
   .cfg input { width: 100%; margin-top: 4px; }
   .cfg hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0 4px; }
@@ -382,7 +384,7 @@
     <button type="button" class="tab" id="tabCfg"><svg class="tabIcon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg> 设置<span id="cfgWarn" class="warn-dot" title="ffmpeg 未找到" style="display:none"></span></button>
   </nav>
   <div class="login" id="webLogin" style="display:none">
-    <span id="wState">未登录</span>
+    <span id="wState" class="bad">未登录</span>
     <div class="loginInputs">
       <input type="text" id="wPhone" placeholder="手机号" maxlength="11">
       <button type="button" id="wSend" class="ghost">发送验证码</button>
@@ -412,13 +414,15 @@
     <span id="tgtSource" class="muted"></span>
   </div>
   <div class="row">
-    <input id="tgtUser" placeholder="随申办手机号 / 账号" autocomplete="username">
-    <input id="tgtPass" type="password" placeholder="登录密码" autocomplete="current-password">
-    <span id="tgtCaptchaRow" class="row" style="margin:0;display:none">
-      <input id="tgtCaptcha" placeholder="图形验证码" style="flex-basis:110px">
-      <img id="tgtCaptchaImg" alt="验证码，点击刷新" title="点击刷新" style="height:34px;cursor:pointer">
+    <span id="tgtLoginForm" class="row" style="margin:0">
+      <input id="tgtUser" placeholder="随申办手机号 / 账号" autocomplete="username">
+      <input id="tgtPass" type="password" placeholder="登录密码" autocomplete="current-password">
+      <span id="tgtCaptchaRow" class="row" style="margin:0;display:none">
+        <input id="tgtCaptcha" placeholder="图形验证码" style="flex-basis:110px">
+        <img id="tgtCaptchaImg" alt="验证码，点击刷新" title="点击刷新" style="height:34px;cursor:pointer">
+      </span>
+      <button type="button" id="tgtLoginBtn">登录随申办</button>
     </span>
-    <button type="button" id="tgtLoginBtn">登录随申办</button>
     <button type="button" id="tgtMoreBtn" class="ghost">更多 ▾</button>
     <span id="tgtLoginMsg" class="muted"></span>
   </div>
@@ -612,6 +616,25 @@
     <span>
       <button type="button" id="ahistPrev">上一页</button>
       <button type="button" id="ahistNext">下一页</button>
+    </span>
+  </div>
+</section>
+<section class="card">
+  <h2>车辆违法查询 <span id="plateVioTotal" class="muted"></span></h2>
+  <div class="muted">支持沪牌，需TGT。</div>
+  <div class="row">
+    <div class="plate" style="flex:0 0 260px">
+      <button type="button" class="sfjc-btn" disabled>沪 ▾</button>
+      <input id="plateVioInput" maxlength="7" style="min-width:0">
+    </div>
+    <button type="button" id="plateVioSearch">查询</button>
+  </div>
+  <div id="plateVioBody" style="max-height:60vh;overflow:auto"></div>
+  <div class="row" style="justify-content:space-between">
+    <span id="plateVioPage" class="muted"></span>
+    <span>
+      <button type="button" id="plateVioPrev">上一页</button>
+      <button type="button" id="plateVioNext">下一页</button>
     </span>
   </div>
 </section>
@@ -1968,11 +1991,20 @@ $('sfjcClose').onclick = () => { $('sfjcModal').style.display = 'none'; };
 function setTgt(v) {
   tgtValue = (v || '').trim();
   tgtValidated = false;
+  tgtValid = false;
+  tgtCheckedAt = 0;
   tgtSource = '';
+  setTgtLoginVisible(true);
+  if (!tgtValue) {
+    try {
+      sessionStorage.removeItem('shjj_tgt_checked_at');
+      sessionStorage.removeItem('shjj_tgt_validated');
+    } catch (e) {}
+  }
   $('cfgTgt').value = tgtValue;
-  $('tgtState').textContent = tgtValue
-    ? 'TGT：已设置（' + tgtValue.slice(0, 8) + '…）' : 'TGT：未设置（请登录随申办或从设备读取）';
-  if ($('tgtCheckState')) $('tgtCheckState').textContent = tgtValue ? '未检测' : '未设置';
+  setTgtState(tgtValue
+    ? 'TGT：已设置（' + tgtValue.slice(0, 8) + '…）' : 'TGT：未设置（请登录随申办或从设备读取）');
+  setTgtCheckState(tgtValue ? '未检测' : '未设置');
   if ($('tgtSource')) $('tgtSource').textContent = '';
 }
 async function parseJson(r) {
@@ -2241,9 +2273,51 @@ document.querySelectorAll('.browseBtn').forEach(btn => {
   };
 });
 let tgtValidated = false;
+let tgtValid = false;  // 最近一次校验确认有效（超时不算）
+let tgtCheckedAt = 0;  // 上次校验时间，2 分钟内重复进入 App 标签不再打接口
+const TGT_CHECK_INTERVAL = 2 * 60 * 1000;
+function saveTgtCheck() {
+  try {
+    sessionStorage.setItem('shjj_tgt_checked_at', String(tgtCheckedAt));
+    sessionStorage.setItem('shjj_tgt_validated', tgtValidated ? '1' : '0');
+    sessionStorage.setItem('shjj_tgt_valid', tgtValid ? '1' : '0');
+  } catch (e) {}
+}
+function loadTgtCheck() {
+  try {
+    return {
+      at: Number(sessionStorage.getItem('shjj_tgt_checked_at') || 0),
+      validated: sessionStorage.getItem('shjj_tgt_validated') === '1',
+      valid: sessionStorage.getItem('shjj_tgt_valid') === '1',
+    };
+  } catch (e) { return { at: 0, validated: false, valid: false }; }
+}
+function stateClass(text) {
+  if (text.startsWith('已登录')) return 'ok';
+  if (text.startsWith('未登录') || text.startsWith('TGT：未设置') ||
+      text.startsWith('TGT：已失效') || text.includes('请登录随申办') ||
+      text === '未设置' || text === '未读取到凭证') return 'bad';
+  return '';
+}
 function setTgtCheckState(text) {
   const el = $('tgtCheckState');
-  if (el) el.textContent = text;
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove('ok', 'bad');
+  const cls = stateClass(text);
+  if (cls) el.classList.add(cls);
+}
+function setTgtState(text) {
+  const el = $('tgtState');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove('ok', 'bad');
+  const cls = stateClass(text);
+  if (cls) el.classList.add(cls);
+}
+function setTgtLoginVisible(show) {
+  const el = $('tgtLoginForm');
+  if (el) el.style.display = show ? '' : 'none';
 }
 function setTgtSource(src) {
   tgtSource = src || '';
@@ -2252,45 +2326,84 @@ function setTgtSource(src) {
 }
 async function validateTgt() {  // 后端校验的是已存进 config.json 的那个
   if (!tgtValue) return false;
+  tgtCheckedAt = Date.now();
   setTgtCheckState('检测中…');
   try {
     const j = await parseJson(await F('/api/tgt_check'));
     if (j.ok) {
-      setTgtCheckState('TGT 有效');
+      const valid = j.valid !== false;
+      setTgtCheckState(valid ? '已登录' : 'TGT 已保存（校验超时）');
+      setTgtLoginVisible(!valid);
+      if (valid) setTgtState('已登录');
       setTgtSource(tgtSource || '未知');
       tgtValidated = true;
+      tgtValid = valid;
+      saveTgtCheck();
       return true;
     }
-    setTgtCheckState('TGT 已失效，请登录随申办');
+    setTgtCheckState('未登录，请登录随申办');
+    setTgtLoginVisible(true);
+    setTgtState('TGT：已失效（请重新登录随申办）');
     setTgtSource('');
     tgtValidated = false;
+    tgtValid = false;
+    saveTgtCheck();
     return false;
   } catch (e) {
     setTgtCheckState('检测失败：' + e);
+    setTgtLoginVisible(true);
     setTgtSource('');
     tgtValidated = false;
+    tgtValid = false;
+    saveTgtCheck();
     return false;
   }
 }
 let ensuring = null;  // 连点 App 标签时别同时跑好几次 adb
-function ensureTgt() {
+let pulling = null;   // 自动校验和手动点「从设备读取」共用同一个请求
+function pullTgtFromDevice() {
+  if (!pulling) {
+    const serial = $('cfgSerial').value.trim();
+    pulling = (async () => parseJson(await F('/api/tgt' +
+      (serial ? '?serial=' + encodeURIComponent(serial) : ''))))()
+      .finally(() => { pulling = null; });
+  }
+  return pulling;
+}
+function ensureTgt(force = false) {
+  if (ensuring) return ensuring;
+  if (!force && tgtCheckedAt && Date.now() - tgtCheckedAt < TGT_CHECK_INTERVAL)
+    return Promise.resolve(tgtValidated);
   return ensuring ||= (async () => {
+    tgtCheckedAt = Date.now();
     // 先用已保存的（大部分人是手机号登录），失效了再试 adb
     if (await validateTgt()) return true;
     setTgtCheckState('尝试从设备读取…');
+    let err = '';
     try {
-      const serial = $('cfgSerial').value.trim();
-      const j = await parseJson(await F('/api/tgt' + (serial ? '?serial=' + encodeURIComponent(serial) : '')));
+      const j = await pullTgtFromDevice();
       if (j.ok && j.tgt) {
+        const valid = j.valid !== false;
         setTgt(j.tgt);
         setTgtSource(j.source || 'adb');
-        setTgtCheckState('TGT 有效（来自 adb）');
+        setTgtCheckState(valid ? '已登录' : 'TGT 已保存（校验超时）');
+        setTgtLoginVisible(!valid);
+        if (valid) setTgtState('已登录');
         tgtValidated = true;
+        tgtValid = valid;
+        tgtCheckedAt = Date.now();
+        saveTgtCheck();
         return true;
       }
-    } catch (e) {}
-    setTgtCheckState('未获取到有效凭证，请登录随申办');
+      err = j.error || '';
+    } catch (e) { err = String(e); }
+    setTgtCheckState(err || '未获取到有效凭证，请登录随申办');
+    setTgtLoginVisible(true);
+    if (err) setStatus(err);
     setTgtSource('');
+    tgtValidated = false;
+    tgtValid = false;
+    saveTgtCheck();
     return false;
   })().finally(() => { ensuring = null; });
 }
@@ -2328,7 +2441,13 @@ $('tgtLoginBtn').onclick = async () => {
     if (j.ok) {
       setTgt(j.tgt);
       setTgtSource(j.source || '手机号登录');
-      setTgtCheckState('TGT 有效');
+      setTgtCheckState('已登录');
+      setTgtLoginVisible(false);
+      setTgtState('已登录');
+      tgtCheckedAt = Date.now();
+      tgtValidated = true;
+      tgtValid = true;
+      saveTgtCheck();
       $('tgtLoginMsg').textContent = '登录成功';
       $('tgtPass').value = '';
       $('tgtCaptcha').value = '';
@@ -2369,21 +2488,26 @@ $('anonIdReset').onclick = async () => {
   } catch (e) { setStatus('重置失败：' + e); }
 };
 $('cfgPullTgt').onclick = async () => {
-  const serial = $('cfgSerial').value.trim();
   setStatus('从设备读取 TGT…');
   setTgtCheckState('从设备读取…');
-  const r = await F('/api/tgt' + (serial ? '?serial=' + encodeURIComponent(serial) : ''));
-  const j = await parseJson(r);
+  const j = await pullTgtFromDevice();
   if (!j.ok || !j.tgt) {
     setStatus('读取失败：' + (j.error || '未找到 TGT'));
     setTgtCheckState(j.need_login ? '设备凭证无效，请登录随申办' : '未读取到凭证');
+    setTgtLoginVisible(true);
     setTgtSource('');
     return;
   }
+  const valid = j.valid !== false;
   setTgt(j.tgt);
   setTgtSource(j.source || 'adb');
-  setTgtCheckState('TGT 有效（来自 adb）');
+  setTgtCheckState(valid ? '已登录' : 'TGT 已保存（校验超时）');
+  setTgtLoginVisible(!valid);
+  if (valid) setTgtState('已登录');
   tgtValidated = true;
+  tgtValid = valid;
+  tgtCheckedAt = Date.now();
+  saveTgtCheck();
   setStatus('已读取 TGT');
 };
 $('tgtSave').onclick = async () => {
@@ -2467,7 +2591,13 @@ async function refreshCodes() {
 
 /* ---- 通道切换 / 网页版登录 ---- */
 // 两个通道的违法行为列表实测完全一致（31 条、顺序相同），共用 WFXW_LIST，不随网页登录状态变
-function setWState(t) { $('wState').textContent = t; }
+function setWState(t) {
+  const el = $('wState');
+  el.textContent = t;
+  el.classList.remove('ok', 'bad');
+  const cls = stateClass(t);
+  if (cls) el.classList.add(cls);
+}
 function renderWebLogin() {
   document.querySelectorAll('#webLogin .loginInputs').forEach(e => {
     e.style.display = webLoggedIn ? 'none' : '';
@@ -2522,7 +2652,7 @@ function applyChannel() {
 }
 $('tabApp').onclick = () => {
   channel = 'app'; view = 'report'; localStorage.setItem('shjj_channel', 'app'); applyChannel();
-  if (!tgtValidated) ensureTgt();
+  ensureTgt();
 };
 $('tabWeb').onclick = () => {
   channel = 'web'; view = 'report'; localStorage.setItem('shjj_channel', 'web'); applyChannel();
@@ -2741,6 +2871,80 @@ document.querySelectorAll('.ahist-tab').forEach(btn => {
 });
 $('ahistPrev').onclick = () => loadAppHistory(Math.max(1, ahistPage - 1));
 $('ahistNext').onclick = () => loadAppHistory(ahistPage + 1);
+
+/* ---- 车辆违法查询（jdcwfxx，不要求绑定） ---- */
+const PVIO_COLS = [['wfsj', '违法时间'], ['wfms', '违法行为'], ['wfdz', '违法地点'],
+                   ['status', '状态'], ['znj', '记分'], ['jdsbh', '决定书']];
+let pvioPlate = '', pvioHpzl = '', pvioPage = 1, pvioPages = 1, pvioSeq = 0;
+async function loadPlateViolations(page) {
+  const seq = ++pvioSeq;
+  const box = $('plateVioBody');
+  box.textContent = '查询中…';
+  try {
+    const qs = new URLSearchParams({ plate: pvioPlate, page: String(page) });
+    if (pvioHpzl) qs.set('hpzl', pvioHpzl);
+    const j = await parseJson(await F('/api/plate_violations?' + qs.toString()));
+    if (seq !== pvioSeq) return;
+    if (!j.ok) {
+      box.textContent = '查询失败：' + (j.expired ? 'TGT 已失效，请登录随申办' : j.error);
+      return;
+    }
+    pvioHpzl = j.hpzl || '';
+    pvioPage = j.pageNo || page;
+    pvioPages = Math.max(1, j.pagecount || 1);
+    const items = j.vios || [];
+    $('plateVioTotal').textContent = j.count ? `共 ${j.count} 条` : '无记录';
+    box.textContent = '';
+    if (!items.length) {
+      box.innerHTML = '<div class="muted">暂未查询到违法记录</div>';
+    } else {
+      const t = document.createElement('table');
+      t.className = 'hist-table';
+      const head = document.createElement('tr');
+      PVIO_COLS.forEach(([, label]) => {
+        const th = document.createElement('th');
+        th.textContent = label;
+        head.appendChild(th);
+      });
+      t.appendChild(head);
+      for (const it of items) {
+        const tr = document.createElement('tr');
+        for (const [k] of PVIO_COLS) {
+          const td = document.createElement('td');
+          td.textContent = k === 'status' ? [it.clbj, it.jkbj].filter(Boolean).join(' / ')
+            : (k === 'jdsbh' ? (it.jdsbh || '—') : (it[k] || ''));
+          tr.appendChild(td);
+        }
+        t.appendChild(tr);
+      }
+      box.appendChild(t);
+    }
+    $('plateVioPage').textContent = `第 ${pvioPage} / ${pvioPages} 页`;
+    $('plateVioPrev').disabled = pvioPage <= 1;
+    $('plateVioNext').disabled = pvioPage >= pvioPages;
+  } catch (e) {
+    if (seq === pvioSeq) box.textContent = '查询异常：' + e;
+  }
+}
+function queryPlateViolations() {
+  const rest = $('plateVioInput').value.replace(/\s+/g, '').toUpperCase().replace(/^沪/, '');
+  if (!rest) return setStatus('请输入车牌号');
+  pvioPlate = '沪' + rest;
+  pvioHpzl = '';
+  pvioPage = 1;
+  pvioPages = 1;
+  $('plateVioTotal').textContent = '';
+  $('plateVioPage').textContent = '';
+  $('plateVioPrev').disabled = true;
+  $('plateVioNext').disabled = true;
+  loadPlateViolations(1);
+}
+$('plateVioSearch').onclick = queryPlateViolations;
+$('plateVioInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') queryPlateViolations();
+});
+$('plateVioPrev').onclick = () => loadPlateViolations(Math.max(1, pvioPage - 1));
+$('plateVioNext').onclick = () => loadPlateViolations(pvioPage + 1);
 $('tabHist').onclick = () => {
   view = 'history';
   applyChannel();
@@ -2956,7 +3160,34 @@ checkTools();  // 页面加载就检查一次，ffmpeg 缺失时设置标签显�
 (async () => {
   try {
     const c = await (await F('/api/config')).json();
-    if (c.ok && c.tgt) { setTgt(c.tgt); setTgtSource(c.tgt_source || ''); }  // 上次保存的 TGT，重启浏览器也不用重填
+    if (c.ok && c.tgt) {  // 上次保存的 TGT，重启浏览器也不用重填
+      setTgt(c.tgt);
+      setTgtSource(c.tgt_source || '');
+      const saved = loadTgtCheck();
+      if (saved.at && Date.now() - saved.at < TGT_CHECK_INTERVAL) {
+        tgtCheckedAt = saved.at;
+        tgtValidated = saved.validated;
+        tgtValid = saved.valid;
+        if (saved.valid) {
+          setTgtCheckState('已登录');
+          setTgtLoginVisible(false);
+          setTgtState('已登录');
+        } else if (saved.validated) {
+          setTgtCheckState('TGT 已保存（校验超时）');
+          setTgtLoginVisible(true);
+        } else {
+          setTgtCheckState('未登录，请登录随申办');
+          setTgtLoginVisible(true);
+          setTgtState('TGT：已失效（请重新登录随申办）');
+        }
+      }
+    } else if (c.ok) {
+      try {
+        sessionStorage.removeItem('shjj_tgt_checked_at');
+        sessionStorage.removeItem('shjj_tgt_validated');
+        sessionStorage.removeItem('shjj_tgt_valid');
+      } catch (e) {}
+    }
     if (c.ok) $('anonId').textContent = c.anonymous_id || '—';
     if (c.ok) obMode = c.onboarded;
     if (c.ok && !c.onboarded) showOnboard();  // 没选过使用方式就弹引导，必须选一个才能关

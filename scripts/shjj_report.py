@@ -457,6 +457,33 @@ def history_list(tgt, sjlx="2", pageno=1, page_size=20):
                       "pageno": str(pageno)}, KEYGEN)
 
 
+def plate_violations(tgt, plate, pageno=1, hpzl=None):
+    """按车牌查上海交警违法记录（jdcwfxx，不要求车辆绑定到账号）。
+
+    接口每页固定 10 条；只覆盖上海本地车牌。首次按车牌长度试 02/01 或 52/51，
+    后续页带上一次返回的 hpzl。
+    """
+    plate = re.sub(r"\s+", "", plate or "").upper()
+    if not re.match(r"^沪[A-Z][A-Z0-9]{5,6}$", plate):
+        raise ValueError("车牌格式不对")
+    hpzls = [hpzl] if hpzl else (("52", "51") if len(plate) == 8 else ("02", "01"))
+    for h in hpzls:
+        try:
+            d = _api_data(tgt, "/smykeyMoveCar/moveCar/jdcwfxx",
+                          {"sjlx": "1", "pageno": str(pageno),
+                           "hpzl": h, "hphm": plate}, KEYGEN)
+        except RuntimeError as e:
+            if "暂未查询到" in str(e):
+                if hpzl:
+                    return {"vios": [], "pageNo": pageno, "pagecount": 0,
+                            "count": 0, "hpzl": h}
+                continue
+            raise
+        return {"vios": d.get("vios") or [], "pageNo": d.get("pageNo"),
+                "pagecount": d.get("pagecount"), "count": d.get("count"), "hpzl": h}
+    return {"vios": [], "pageNo": pageno, "pagecount": 0, "count": 0, "hpzl": hpzls[0]}
+
+
 def java_url_encode(s):
     """和 Java URLEncoder.encode(s, "utf-8") 对齐：空格变 +，~ 也要编码。"""
     return urllib.parse.quote_plus(s, safe="*").replace("~", "%7E")
@@ -528,11 +555,28 @@ def _basic_info(tgt, username):
     raise RuntimeError(inner.get("msg") or "basicInfo failed")
 
 
+def _check_tgt_light(tgt):
+    """轻量校验 TGT：basicInfo 不带 username 时，有效 TGT 会报“手机号或用户名不能为空”，
+    无效/过期 TGT 会报“tgt_username不能为空”。"""
+    pub, exp = keygen()
+    form, key = encrypted_form("{}", pub, exp)
+    r = requests.post("https://api.eshimin.com/api/v5/account/basicInfo", data=form,
+                      timeout=10, headers=_app_headers(tgt))
+    j = r.json()
+    if not j.get("data"):
+        raise RuntimeError(j.get("msg") or "basicInfo failed")
+    inner = json.loads(aes_decrypt(key, j["data"]))
+    msg = inner.get("msg") or ""
+    if "手机号或用户名不能为空" in msg:
+        return True
+    raise RuntimeError(msg or inner)
+
+
 def check_tgt(tgt, username=None):
     """验证 TGT 是否有效；无效会抛异常。
 
-    有 username 时优先用随申办个人信息页 basicInfo；没有（比如 adb 读到的 TGT）时
-    退回历史举报-审核中页 lsjbcx。reportCode 不校验 TGT，不能用。
+    有 username 时用随申办个人信息页 basicInfo；没有（比如 adb 读到的 TGT）时
+    用不带 username 的 basicInfo 轻量校验。reportCode 不校验 TGT，不能用。
     """
     if username:
         try:
@@ -542,7 +586,9 @@ def check_tgt(tgt, username=None):
             # TGT 本身无效就不用再查历史举报页了
             if any(k in str(e) for k in ("tgt_username", "过期", "登录", "失效")):
                 raise
-    history_list(tgt, HISTORY_TABS["审核中"], 1, 1)
+        history_list(tgt, HISTORY_TABS["审核中"], 1, 1)
+        return True
+    _check_tgt_light(tgt)
     return True
 
 

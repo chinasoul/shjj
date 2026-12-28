@@ -34,7 +34,7 @@ import shweb
 from pick_address import (amap_candidates, convert, lmkj_post, nearby_address,
                           nearby_candidates, place, police_candidates, set_ak, set_amap_key)
 from shjj_report import (api, keygen, list_devices, pull_tgt, set_adb, upload_video,
-                         history_list, history_stat, HISTORY_TABS,
+                         history_list, history_stat, plate_violations, HISTORY_TABS,
                          get_captcha as shsmy_captcha, login as shsmy_login,
                          check_tgt as shsmy_check_tgt, refresh_device_profile,
                          set_anonymous_id)
@@ -74,6 +74,7 @@ def save_config():
 
 
 CONFIG = load_config()
+_TGT_LOCK = threading.Lock()  # 连点/多标签同时读 adb 会互相 force-stop、抢着写 config
 set_adb(CONFIG["adb"])
 if CONFIG["baidu_ak"]:
     set_ak(CONFIG["baidu_ak"])
@@ -189,7 +190,8 @@ def nosniff(resp):
 WEB_APIS = {"/api/wlogin/send", "/api/wlogin", "/api/wlogout", "/api/wroads",
             "/api/whistory", "/api/wsubmit"}
 APP_APIS = {"/api/codes", "/api/submit", "/api/tgt", "/api/devices",
-            "/api/tgt_check", "/api/tgt_captcha", "/api/tgt_login", "/api/reset_device_id"}
+            "/api/tgt_check", "/api/tgt_captcha", "/api/tgt_login", "/api/reset_device_id",
+            "/api/plate_violations"}
 
 
 @app.before_request
@@ -1000,6 +1002,11 @@ def devices():
 
 @app.get("/api/tgt")
 def tgt():
+    with _TGT_LOCK:
+        return _pull_tgt()
+
+
+def _pull_tgt():
     try:
         serial = request.args.get("serial", "").strip()
         if not serial:
@@ -1013,31 +1020,40 @@ def tgt():
         refresh_device_profile(serial)
         t = pull_tgt(serial)
         if not t:
-            return fail("设备上没有找到随申办登录凭证，请先在手机上登录随申办", need_login=True)
+            return fail("设备上没有找到随申办登录凭证：请先在手机上登录随申办，"
+                        "并打开一次「上海交警-交通违法视频举报」页面，然后再点「从设备读取」",
+                        need_login=True)
+        valid = True
         try:
             shsmy_check_tgt(t)
         except Exception as e:
-            return fail("从设备读取到的凭证已失效，请登录随申办：" + str(e),
-                        expired=_tgt_expired(e), need_login=True)
+            if _tgt_expired(e):
+                return fail("从设备读取到的凭证已失效：请在手机上打开一次"
+                            "「上海交警-交通违法视频举报」页面刷新登录状态，然后再点「从设备读取」："
+                            + str(e), expired=True, need_login=True)
+            alog.warning("tgt check failed: %s", e)  # 校验接口超时等，不挡读取
+            valid = False
         CONFIG["tgt"] = t  # 读一次就存下来，下次不用再连 adb
         CONFIG["tgt_source"] = "adb"
         CONFIG["tgt_username"] = ""
         save_config()
-        return jsonify({"ok": True, "tgt": t, "valid": True, "source": "adb"})
+        return jsonify({"ok": True, "tgt": t, "source": "adb", "valid": valid})
     except Exception as e:
         return fail(e, need_login=True)
 
 
 @app.get("/api/tgt_check")
 def tgt_check():
-    """只校验已保存的 TGT；不收参数，免得 TGT 出现在 URL 里。"""
+    """轻量校验已保存的 TGT；不收参数，免得 TGT 出现在 URL 里。"""
     if not CONFIG["tgt"]:
         return fail("缺少随申办登录凭证，请登录随申办", need_login=True)
     try:
         shsmy_check_tgt(CONFIG["tgt"], CONFIG["tgt_username"] or None)
         return jsonify({"ok": True, "valid": True})
     except Exception as e:
-        return fail(e, expired=_tgt_expired(e), need_login=True)
+        if _tgt_expired(e):
+            return fail(e, expired=True, need_login=True)
+        return jsonify({"ok": True, "valid": False})
 
 
 @app.post("/api/reset_device_id")
@@ -1419,6 +1435,24 @@ def ahistory():
         return jsonify({"ok": True, **d})
     except Exception as e:
         alog.exception("ahistory lsjbcx failed")
+        return fail(e, expired=_tgt_expired(e))
+
+
+@app.get("/api/plate_violations")
+def plate_violations_query():
+    """按车牌查上海交警违法记录（不要求绑定车辆）。"""
+    tgt = CONFIG["tgt"]
+    if not tgt:
+        return fail("缺少 TGT：请先在设置里填写或从设备读取")
+    try:
+        d = plate_violations(tgt, request.args.get("plate", ""),
+                             request.args.get("page", "1"),
+                             request.args.get("hpzl") or None)
+        return jsonify({"ok": True, **d})
+    except ValueError as e:
+        return fail(e)
+    except Exception as e:
+        alog.exception("plate_violations jdcwfxx failed")
         return fail(e, expired=_tgt_expired(e))
 
 
