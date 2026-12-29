@@ -4,9 +4,8 @@
 流程（与随申办 App 原生 ReportInputActivity 一致）：
   keygen -> reportCode/getSignature -> 腾讯云 VOD 上传 -> /policeItem/report/do
 
-鉴权用随申办 WebView 里的 CASTGC（TGT）cookie，可用 --pull-tgt 从 adb 设备读取。
+鉴权用随申办 WebView 里的 CASTGC（TGT）cookie，可用 pull_tgt() 从 adb 设备读取。
 """
-import argparse
 import base64
 import json
 import logging
@@ -18,7 +17,6 @@ import shutil
 import sqlite3
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.parse
@@ -160,7 +158,11 @@ def _device_size(serial, path):
 def _copy_tgt_db(serial):
     tmp = tempfile.mkdtemp()
     path = os.path.join(tmp, "Cookies")
-    _pull_file(serial, COOKIES_PATH, path)
+    try:
+        _pull_file(serial, COOKIES_PATH, path)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     if os.path.getsize(path) == 0:
         shutil.rmtree(tmp, ignore_errors=True)
         raise RuntimeError("读取失败：Cookies 库为空，设备可能未 root")
@@ -628,78 +630,3 @@ def upload_video(path, signature, web=False, progress=None):
         raise RuntimeError(f"CommitUploadUGC failed: {j}")
     return j["data"]["fileId"], j["data"]["video"]["url"]
 
-
-def main():
-    ap = argparse.ArgumentParser(description="上海交警违法视频举报 PC 端提交")
-    ap.add_argument("--tgt", help="随申办 CASTGC（TGT-...）")
-    ap.add_argument("--pull-tgt", action="store_true", help="用 adb 从设备读取 TGT")
-    ap.add_argument("--serial", default="2234577e", help="adb 设备序列号")
-    ap.add_argument("--video", required=True, help="视频文件路径")
-    ap.add_argument("--address", help="违法地址文字，如：祥科路 炬芯研发大楼A栋")
-    ap.add_argument("--address-file", help="pick_address.py 生成的 address.json")
-    ap.add_argument("--lng", default="", help="经度（GaoDeX）")
-    ap.add_argument("--lat", default="", help="纬度（GaoDeY）")
-    ap.add_argument("--roadlist", help="直接传 H5 返回的地址 JSON（覆盖 --address/--lng/--lat）")
-    ap.add_argument("--time", default=time.strftime("%Y-%m-%d %H:%M"),
-                    help="违法时间 yyyy-MM-dd HH:mm")
-    ap.add_argument("--wfxw", help="违法行为 DMMS；缺省用 reportCode 第一条")
-    ap.add_argument("--plate", default="沪A12345", help="号牌号码，含省份简称")
-    ap.add_argument("--color", default="蓝色",
-                    choices=["蓝色", "黄色", "绿色", "黄绿", "红黑", "其他"])
-    ap.add_argument("--notes", default="", help="备注说明")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="只取签名、不上传视频、不提交")
-    args = ap.parse_args()
-
-    if args.address_file:
-        with open(args.address_file, encoding="utf-8") as f:
-            loc = json.load(f)
-        args.address = loc["address"]
-        args.lng = loc.get("lng", "")
-        args.lat = loc.get("lat", "")
-        args.roadlist = loc.get("roadlist") or args.roadlist
-    if not args.address:
-        sys.exit("缺少地址：用 --address 或 --address-file")
-
-    tgt = pull_tgt(args.serial) if args.pull_tgt else args.tgt
-    if not tgt:
-        sys.exit("缺少 TGT：用 --tgt 或 --pull-tgt")
-
-    pub, expire = keygen()
-    print("[1/4] keygen ok, expire", expire)
-
-    codes = api(tgt, pub, expire, "/policeItem/report/reportCode")
-    items = codes.get("wfxw") or []
-    wfxw = args.wfxw or (items[0]["DMMS"] if items else None)
-    if not wfxw:
-        sys.exit("reportCode 为空，且未指定 --wfxw")
-    print("[2/4] 违法行为:", wfxw)
-
-    sig = api(tgt, pub, expire, "/policeItem/report/getSignature")
-    print("[3/4] getSignature ok, random", sig["random"])
-    if args.dry_run:
-        print("dry-run：不传视频、不提交")
-        return
-
-    file_id, video_url = upload_video(args.video, sig["signature"])
-    print("[4/4] 视频上传完成 fileId", file_id)
-
-    road = args.roadlist or json.dumps(
-        {"GaoDeMiaoShu": args.address, "GaoDeX": args.lng, "GaoDeY": args.lat},
-        ensure_ascii=False)
-    payload = {
-        "hphm": args.plate, "hpys": args.color, "wfsj": args.time,
-        "wfxw": wfxw, "bz": args.notes,
-        "gps": f"{args.lng},{args.lat}" if args.lng and args.lat else "",
-        "wfdd": args.address, "roadlist": road,
-        "videoId": file_id, "videoURL": video_url,
-        "signature": sig["signature"], "currentTimeStamp": sig["currentTimeStamp"],
-        "expireTime": sig["expireTime"], "random": sig["random"],
-    }
-    result = api(tgt, pub, expire, "/policeItem/report/do",
-                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-    print("提交成功:", json.dumps(result, ensure_ascii=False))
-
-
-if __name__ == "__main__":
-    main()

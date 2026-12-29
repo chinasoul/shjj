@@ -8,6 +8,7 @@ import importlib
 import calendar
 import json
 import logging
+import logging.handlers
 import mmap
 import os
 import re
@@ -67,10 +68,17 @@ def load_config():
     return {**DEFAULT_CONFIG, **{k: v for k, v in saved.items() if k in DEFAULT_CONFIG}}
 
 
+_CONFIG_LOCK = threading.Lock()
+
+
 def save_config():
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(CONFIG, f, ensure_ascii=False, indent=2)
-    os.chmod(CONFIG_PATH, 0o600)  # 里面有凭证，只给自己读
+    # 保活线程和请求线程都会写；先写临时文件再原子替换，避免写一半崩溃/并发写坏 JSON
+    with _CONFIG_LOCK:
+        tmp = CONFIG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(dict(CONFIG), f, ensure_ascii=False, indent=2)
+        os.chmod(tmp, 0o600)  # 里面有凭证，只给自己读
+        os.replace(tmp, CONFIG_PATH)
 
 
 CONFIG = load_config()
@@ -81,7 +89,7 @@ if CONFIG["baidu_ak"]:
 set_amap_key(CONFIG["amap_key"])
 if CONFIG["lpr_dir"]:
     set_lpr_dir(CONFIG["lpr_dir"])
-if not CONFIG["anonymous_id"]:  # 同一台电脑一直用同一个设备 ID，只有手动重置才换
+if not CONFIG["anonymous_id"] and os.environ.get("SHJJ_TEST") != "1":  # 同一台电脑一直用同一个设备 ID，只有手动重置才换
     CONFIG["anonymous_id"] = os.urandom(8).hex()
     save_config()
 set_anonymous_id(CONFIG["anonymous_id"])
@@ -103,9 +111,10 @@ def _persist_history():
 
 shweb.set_persist(_persist_web_state)
 shweb.set_history_persist(_persist_history)
-shweb.import_state({"cookies": CONFIG["web_cookies"], "phone": CONFIG["web_phone"],
-                    "form_url": CONFIG["web_form"], "info": CONFIG["web_info"]})
-shweb.import_history(CONFIG["web_history"])
+if os.environ.get("SHJJ_TEST") != "1":  # 测试只 import 纯函数，不恢复登录态、不碰网络
+    shweb.import_state({"cookies": CONFIG["web_cookies"], "phone": CONFIG["web_phone"],
+                        "form_url": CONFIG["web_form"], "info": CONFIG["web_info"]})
+    shweb.import_history(CONFIG["web_history"])
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 2 << 30  # 单次上传上限 2GB
@@ -129,7 +138,8 @@ class _MaskFormatter(logging.Formatter):
 
 
 # 关键流程（网页登录/提交）单独写一份文件日志，方便排查；[web]/[app] 前缀直接分通道
-_log_file = logging.FileHandler(os.path.join(ROOT, "log.log"), encoding="utf-8")
+_log_file = logging.handlers.RotatingFileHandler(
+    os.path.join(ROOT, "log.log"), maxBytes=2 << 20, backupCount=2, encoding="utf-8")
 _log_file.setFormatter(_MaskFormatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
 # 提交要等一分钟左右，进度同时打到终端
 _log_term = logging.StreamHandler()
@@ -151,6 +161,7 @@ _ka_lg.propagate = False
 FILES = {}  # id -> path
 PART_FILES = {}  # 分片 id -> path
 PART_GPS = {}  # 分片 id -> GPS 轨迹，上传时读一次；拼接会丢掉记录仪的 gps atom
+PART_GPS_DONE = set()  # 已经跑过完整 _video_gps（含 exiftool）的分片
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".avi", ".mkv", ".webm"}
 
 
@@ -226,15 +237,32 @@ def too_large(e):
     return jsonify({"ok": False, "error": "上传文件超过 2GB"}), 413
 
 
+@app.errorhandler(500)
+def internal_error(e):
+    orig = getattr(e, "original_exception", e)
+    app.logger.error("internal error: %s", orig)
+    return jsonify({"ok": False, "error": "程序内部错误：" + mask_secrets(str(orig))}), 500
+
+
+def _ffmpeg_missing():
+    return RuntimeError(f"找不到 ffmpeg：{CONFIG['ffmpeg']}，请在设置里检查路径")
+
+
 def run_ffmpeg(args, timeout=600):
-    return subprocess.run([CONFIG["ffmpeg"], "-y", *args], capture_output=True,
-                          text=True, timeout=timeout)
+    try:
+        return subprocess.run([CONFIG["ffmpeg"], "-y", *args], capture_output=True,
+                              text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise _ffmpeg_missing()
 
 
 def _probe(path):
     """返回 (视频编码, 音频编码, 时长秒)；探测失败返回空串和 0。"""
-    r = subprocess.run([CONFIG["ffmpeg"], "-hide_banner", "-i", path],
-                       capture_output=True, text=True, timeout=30)
+    try:
+        r = subprocess.run([CONFIG["ffmpeg"], "-hide_banner", "-i", path],
+                           capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        raise _ffmpeg_missing()
     v = re.search(r"Video:\s*([a-zA-Z0-9_]+)", r.stderr)
     a = re.search(r"Audio:\s*([a-zA-Z0-9_]+)", r.stderr)
     d = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", r.stderr)
@@ -472,7 +500,18 @@ def _check_tool(name):
 
 @app.get("/api/check_tools")
 def check_tools():
-    return jsonify({"ok": True, "tools": {n: _check_tool(n) for n in TOOLS}})
+    tools = {n: _check_tool(n) for n in TOOLS}
+    changed = False
+    for n, t in tools.items():
+        # 设置里填错路径时，这里找到了可用路径就写回去，不然页面显示可用、实际调用的还是错路径
+        if t["ok"] and t["path"] and CONFIG.get(n) != t["path"]:
+            CONFIG[n] = t["path"]
+            if n == "adb":
+                set_adb(t["path"])
+            changed = True
+    if changed:
+        save_config()
+    return jsonify({"ok": True, "tools": tools})
 
 
 def _brew():
@@ -643,13 +682,23 @@ def _make_proxy(fid, src, playable):
         os.remove(out)
 
 
+def _remove(p):
+    try:
+        os.remove(p)
+    except FileNotFoundError:
+        pass  # 并发清理/删除，已经没了
+
+
 def drop(fid):
     p = FILES.pop(fid, None)
     if p and os.path.exists(p):
-        os.remove(p)
+        _remove(p)
     px = os.path.join(PROXIES, fid + ".mp4")
     if os.path.exists(px):
-        os.remove(px)
+        _remove(px)
+
+
+_PRUNE_LOCK = threading.Lock()
 
 
 def prune():
@@ -658,23 +707,29 @@ def prune():
     不能只看 FILES：刷新页面后旧文件不再被前端引用，但仍留在 FILES 里，
     所以按文件年龄删，并把对应的内存映射一起清掉。
     """
-    cutoff = time.time() - 24 * 3600
-    dead = set()
-    for d in (UPLOADS, CLIPS, PROXIES, PARTS):
-        for n in os.listdir(d):
-            p = os.path.join(d, n)
-            if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
-                os.remove(p)
-                dead.add(p)
-    for fid in [f for f, p in FILES.items() if p in dead]:
-        drop(fid)
-    for pid in [i for i, p in PART_FILES.items() if p in dead]:
-        PART_FILES.pop(pid, None)
-        PART_GPS.pop(pid, None)
+    with _PRUNE_LOCK:  # 多文件上传会并行调 /api/part，不能同时删同一个文件
+        cutoff = time.time() - 24 * 3600
+        dead = set()
+        for d in (UPLOADS, CLIPS, PROXIES, PARTS):
+            for n in os.listdir(d):
+                p = os.path.join(d, n)
+                try:
+                    if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
+                        _remove(p)
+                        dead.add(p)
+                except OSError:
+                    continue
+        for fid in [f for f, p in FILES.items() if p in dead]:
+            drop(fid)
+        for pid in [i for i, p in PART_FILES.items() if p in dead]:
+            PART_FILES.pop(pid, None)
+            PART_GPS.pop(pid, None)
+            PART_GPS_DONE.discard(pid)
 
 
 _rebuild_files()
-prune()  # 启动时顺手清掉过期的上传/片段
+if os.environ.get("SHJJ_TEST") != "1":  # 测试只 import 纯函数，不删真实文件
+    prune()  # 启动时顺手清掉过期的上传/片段
 
 
 def fail(msg, code=200, **extra):
@@ -712,7 +767,10 @@ def part_upload():
     p = os.path.join(PARTS, pid + (ext if ext in VIDEO_EXT else ".mp4"))
     f.save(p)
     PART_FILES[pid] = p
-    PART_GPS[pid] = _video_gps(p)
+    # 只跑快的 freeGPS；exiftool 慢，等页面真要 GPS 时再调 /api/gps
+    PART_GPS[pid] = [pt for pt in _freegps(p) if _in_sh(pt[1], pt[2])]
+    if PART_GPS[pid]:
+        PART_GPS_DONE.add(pid)
     return jsonify({"ok": True, "id": pid})
 
 
@@ -720,9 +778,37 @@ def part_upload():
 def part_delete(pid):
     p = PART_FILES.pop(pid, None)
     PART_GPS.pop(pid, None)
+    PART_GPS_DONE.discard(pid)
     if p and os.path.exists(p):
-        os.remove(p)
+        _remove(p)
     return jsonify({"ok": True})
+
+
+def _parts_gps(pids):
+    """各段轨迹按时长接起来，时间对上拼接后的视频；单段不用再探一次时长。"""
+    gps, off = [], 0.0
+    for i in pids:
+        if i not in PART_GPS:  # 重启后内存里没有，先试快的 freeGPS
+            PART_GPS[i] = [pt for pt in _freegps(PART_FILES[i]) if _in_sh(pt[1], pt[2])]
+            if PART_GPS[i]:
+                PART_GPS_DONE.add(i)
+        gps += [[t + off, lat, lng] for t, lat, lng in PART_GPS[i]]
+        if len(pids) > 1:
+            off += _probe(PART_FILES[i])[2]
+    return gps
+
+
+@app.post("/api/gps")
+def video_gps():
+    """按需读视频 GPS：exiftool 扫描慢，等页面要用了再跑。"""
+    pids = (request.get_json(force=True) or {}).get("parts") or []
+    if not all(isinstance(i, str) and i in PART_FILES for i in pids):
+        return fail("视频分片不存在，请重新选择视频")
+    for i in pids:
+        if i not in PART_GPS_DONE:
+            PART_GPS[i] = _video_gps(PART_FILES[i])
+            PART_GPS_DONE.add(i)
+    return jsonify({"ok": True, "gps": _parts_gps(pids)})
 
 
 @app.post("/api/upload")
@@ -732,19 +818,12 @@ def upload():
     pids = d.get("parts") or []
     if not pids:
         return fail("没有文件")
+    prune()  # 先清理再检查：过期分片被删后走「分片不存在」，而不是取路径时 KeyError
     if not all(isinstance(i, str) and i in PART_FILES for i in pids):
         return fail("视频分片不存在，请重新选择视频")
-    prune()
     paths = [PART_FILES[i] for i in pids]
-    for i in pids:
-        if i not in PART_GPS:  # 重启后内存里没有，补读一次
-            PART_GPS[i] = _video_gps(PART_FILES[i])
-    # 各段轨迹按时长接起来，时间对上拼接后的视频；单段不用再探一次时长
-    gps, off = [], 0.0
-    for i, p in zip(pids, paths):
-        gps += [[t + off, lat, lng] for t, lat, lng in PART_GPS[i]]
-        if len(pids) > 1:
-            off += _probe(p)[2]
+    gps = _parts_gps(pids)
+    gps_pending = any(i not in PART_GPS_DONE for i in pids)
     fid = uuid.uuid4().hex
     if len(paths) == 1:
         out = os.path.join(UPLOADS, fid + os.path.splitext(paths[0])[1])
@@ -756,7 +835,7 @@ def upload():
         lst = os.path.join(UPLOADS, f"{fid}.txt")
         with open(lst, "w", encoding="utf-8") as fh:
             for p in paths:
-                fh.write(f"file '{p}'\n")
+                fh.write("file '%s'\n" % p.replace("'", "'\\''"))
         out = os.path.join(UPLOADS, f"{fid}.mp4")
         timed_out = False
         try:
@@ -782,7 +861,7 @@ def upload():
     return jsonify({"ok": True, "id": fid, "url": f"/media/{fid}",
                     "names": d.get("names") or [],
                     "direct_ok": direct_ok, "duration": dur,
-                    "gps": gps})
+                    "gps": gps, "gps_pending": gps_pending})
 
 
 @app.delete("/api/upload/<fid>")
@@ -957,24 +1036,18 @@ def time_ocr():
 
 @app.get("/api/config")
 def get_config():
-    info = {"ok": True, **{k: v for k, v in CONFIG.items() if k != "web_cookies"},
-            "web_logged_in": shweb.status()["logged_in"]}
-    try:
-        r = subprocess.run([CONFIG["ffmpeg"], "-version"], capture_output=True,
-                           text=True, timeout=10)
-        info["ffmpeg_ok"] = r.returncode == 0
-        info["ffmpeg_version"] = (r.stdout or r.stderr).splitlines()[0] if info["ffmpeg_ok"] else ""
-    except Exception:
-        info["ffmpeg_ok"], info["ffmpeg_version"] = False, ""
-    info["lpr_ok"] = _lpr_available()
-    return jsonify(info)
+    return jsonify({"ok": True,
+                    **{k: v for k, v in CONFIG.items() if k != "web_cookies"},
+                    "web_logged_in": shweb.status()["logged_in"],
+                    "lpr_ok": _lpr_available()})
 
 
 @app.post("/api/config")
 def set_config():
     d = request.get_json(force=True)
     for k in DEFAULT_CONFIG:
-        if k in d and k not in ("web_cookies", "web_phone", "web_info", "anonymous_id"):
+        if k in d and k not in ("web_cookies", "web_phone", "web_info", "web_history",
+                                "web_form", "anonymous_id"):
             CONFIG[k] = str(d[k] or "").strip()
     if "tgt" in d and "tgt_source" not in d:
         CONFIG["tgt_source"] = "手动填写" if CONFIG["tgt"] else ""
@@ -1142,9 +1215,9 @@ def address():
             road = ""
         else:
             blng, blat = convert(lng, lat, 3, 5)
-            road = nearby_address(blng, blat)
-            cands = [f"{road} {c}" if road and road not in c else c
-                     for c in nearby_candidates(blng, blat)]
+            cands = nearby_candidates(blng, blat)
+            road = nearby_address(blng, blat, cands)
+            cands = [f"{road} {c}" if road and road not in c else c for c in cands]
         return jsonify({"ok": True, "address": cands[0] if cands else road,
                         "candidates": [{"address": c} for c in cands], "warn": warn,
                         "lng": lng, "lat": lat})
@@ -1200,9 +1273,11 @@ def submit():
         except Exception:
             app.logger.exception("archive open failed")
             folder = None
-        size = os.path.getsize(clip_path)
+        # 上传读存档里的硬链接：这期间页面删掉原片段也不影响上传
+        upload_src = os.path.join(folder, "clip.mp4") if folder else clip_path
+        size = os.path.getsize(upload_src)
         log.info("[2/5] 腾讯云 VOD 上传视频 %.1f MB…", size / 1e6)
-        file_id, video_url = upload_video(clip_path, sig["signature"],
+        file_id, video_url = upload_video(upload_src, sig["signature"],
                                           progress=_upload_progress("app", t0))
         log.info("[3/5] 视频上传完成 fileId=%s（%.0fs）", file_id, time.time() - t0)
         lng, lat = d.get("lng", ""), d.get("lat", "")
@@ -1390,12 +1465,14 @@ def wlogin():
 
 @app.get("/api/wstatus")
 def wstatus():
-    return jsonify({"ok": True, **shweb.status()})
+    return jsonify({"ok": True,
+                    **shweb.status(active=request.args.get("active") == "1")})
 
 
 @app.post("/api/wlogout")
 def wlogout():
     shweb.logout()
+    _persist_web_state()  # 清掉 config.json 里保存的 cookies，不然重启又自动登录
     return jsonify({"ok": True})
 
 
@@ -1483,7 +1560,8 @@ def wsubmit():
             folder = _archive_open(path)
         except Exception:
             wlog.exception("archive open failed")
-        msg = shweb.submit(path, idno=d.get("idno", ""), name=d.get("name", ""),
+        msg = shweb.submit(os.path.join(folder, "clip.mp4") if folder else path,
+                           idno=d.get("idno", ""), name=d.get("name", ""),
                            when=d.get("time", ""), address=d.get("address", ""),
                            wfxw=d.get("wfxw", ""), color=d.get("color", ""),
                            plate=d.get("plate", ""), jz_plate=d.get("jz_plate", ""),

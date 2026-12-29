@@ -39,7 +39,8 @@ _persist = None  # app 传进来的回调：把登录态写进 config.json
 _history = {}    # 举报记录 id -> 记录，累积进 config.json
 _history_persist = None
 _keepalive_started = False
-_last_status = 0.0  # 前端最后一次 /api/wstatus 心跳
+_last_status = 0.0  # 前端最后一次活跃（页面可见且窗口聚焦），保活据此暂停
+_last_heartbeat = 0.0  # 前端最后一次心跳（页面还开着），看门狗据此退出
 _ka_paused = False
 
 
@@ -282,11 +283,11 @@ def login(phone, code):
         raise RuntimeError("登录失败：未进入举报页（HTTP %d）" % r.status_code)
     info = _parse_form(html)
     info["phone"] = phone
-    global _session, _info, _last_status
+    global _session, _info, _last_status, _last_heartbeat
     with _lock:
         _session, _info = s, info
         _pending.pop(phone, None)
-    _last_status = time.time()  # 刚登录，算一次活动
+    _last_status = _last_heartbeat = time.time()  # 刚登录，算一次活跃
     _ensure_keepalive()
     if _persist:
         _persist()
@@ -297,12 +298,15 @@ def login(phone, code):
 def idle_seconds():
     """距离前端最后一次心跳的秒数；页面从没打开过时返回 None。"""
     with _lock:
-        return (time.time() - _last_status) if _last_status else None
+        return (time.time() - _last_heartbeat) if _last_heartbeat else None
 
 
-def status():
-    global _last_status
-    _last_status = time.time()
+def status(active=False):
+    global _last_status, _last_heartbeat
+    now = time.time()
+    _last_heartbeat = now
+    if active:
+        _last_status = now
     with _lock:
         return {"logged_in": _session is not None, "phone": _info.get("phone", ""),
                 "name": _info.get("name", ""), "wfxw": _info.get("wfxw", []),

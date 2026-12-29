@@ -312,6 +312,13 @@
   .hist-table th, .hist-table td { border-bottom: 1px solid var(--line); padding: 6px 8px;
                                    text-align: left; vertical-align: top; }
   .hist-table th { color: var(--sub); font-weight: 600; background: #faf8f4; position: sticky; top: 0; }
+  .pvio-table { table-layout: fixed; }
+  .pvio-table th, .pvio-table td { padding: 4px 5px; white-space: nowrap;
+                                    overflow: hidden; text-overflow: ellipsis; }
+  .cell-tip { position: fixed; z-index: 4000; display: none; max-width: min(520px, 80vw);
+              padding: 5px 8px; border-radius: 6px; background: #2b2722; color: #fff;
+              font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-all;
+              pointer-events: none; box-shadow: 0 6px 18px #0000003d; }
 
   /* 右侧消息抽屉：平时藏在屏幕外只露把手，指针移到「消息」把手/键盘聚焦滑入，移出滑出 */
   .drawer { position: fixed; top: 72px; bottom: 16px; right: 0; width: 380px; max-width: 86vw; z-index: 2500;
@@ -790,6 +797,7 @@
     </div>
   </div>
 </div>
+<div id="cellTip" class="cell-tip"></div>
 
 <script src="/static/leaflet.js"></script>
 <script>
@@ -1137,7 +1145,10 @@ async function doUpload() {
       if (j.ok) F('/api/upload/' + j.id, { method: 'DELETE' });
       return;
     }
-    if (!j.ok) { setStatus('视频载入失败：' + j.error); return; }
+    if (!j.ok) {
+      if (j.error && j.error.includes('分片不存在')) { partIds.clear(); liveParts.clear(); }
+      setStatus('视频载入失败：' + j.error); return;
+    }
     fileId = j.id; clipId = null;
     if (oldFileId) F('/api/upload/' + oldFileId, { method: 'DELETE' });
     if (oldClipId) F('/api/clip/' + oldClipId, { method: 'DELETE' });
@@ -1147,6 +1158,13 @@ async function doUpload() {
     $('draftTip').style.display = 'none';  // 传了新视频，旧草稿就不提示了
     restoredNames = [];
     showGps(j.gps);
+    if (j.gps_pending) {  // exiftool 慢，后台读，读到再显示 GPS 按钮
+      F('/api/gps', { method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ parts }) })
+        .then(r => r.json())
+        .then(g => { if (g.ok && seq === uploadSeq && fileId === j.id) showGps(g.gps); })
+        .catch(() => {});
+    }
     playVideo(j.url, () => {
       selStart = duration * 0.1; selEnd = duration * 0.9;  // 不贴边，暗示可拖动
       // 默认放在中央、左右错开，避免几条线叠在一起
@@ -1521,6 +1539,8 @@ $('clipBtn').onclick = async () => {
     $('clipInfo').textContent = `已生成片段：${fmt(selStart)} - ${fmt(selEnd)}`;
     setStatus(`片段已生成：${fmt(selStart)} - ${fmt(selEnd)}，${(j.size / 1048576).toFixed(1)}MB`);
     ocrTime(j.id, vioT - selStart);
+  } catch (e) {
+    setStatus('剪辑异常：' + e);
   } finally {
     btn.disabled = false;
   }
@@ -1548,6 +1568,8 @@ $('useWhole').onclick = async () => {
     $('clipInfo').textContent = `已使用整个视频：${fmt(0)} - ${fmt(d)}`;
     ocrTime(j.id, vioT);
     setStatus(`已使用整个视频作为片段（${fmt(d)}）`);
+  } catch (e) {
+    setStatus('使用整个视频失败：' + e);
   } finally {
     btn.disabled = false;
   }
@@ -2604,9 +2626,12 @@ function renderWebLogin() {
   });
   $('wLogout').style.display = webLoggedIn ? '' : 'none';
 }
+function pageActive() {
+  return document.visibilityState === 'visible' && document.hasFocus();
+}
 async function refreshWebStatus() {
   try {
-    const j = await (await F('/api/wstatus')).json();
+    const j = await (await F('/api/wstatus?active=' + (pageActive() ? '1' : '0'))).json();
     const now = !!(j.ok && j.logged_in);
     if (now === webLoggedIn) { renderWebLogin(); return; }
     webLoggedIn = now;
@@ -2874,11 +2899,36 @@ $('ahistNext').onclick = () => loadAppHistory(ahistPage + 1);
 
 /* ---- 车辆违法查询（jdcwfxx，不要求绑定） ---- */
 const PVIO_COLS = [['wfsj', '违法时间'], ['wfms', '违法行为'], ['wfdz', '违法地点'],
-                   ['status', '状态'], ['znj', '记分'], ['jdsbh', '决定书']];
+                   ['clbj', '处理状态'], ['jkbj', '缴款状态'], ['clsj', '处理时间'],
+                   ['fkje', '罚款金额'], ['znj', '记分'], ['jdsbh', '决定书'],
+                   ['fxjgmc', '处理机关']];
+const PVIO_WIDTHS = ['9%', '13%', '20%', '6%', '6%', '9%', '6%', '4%', '11%', '16%'];
+function pvioVal(it, k) {
+  if (k === 'fkje') return it.fkje || it.zje || '';
+  if (k === 'fxjgmc') return it.fxjgmc || it.fxjg || '';
+  return it[k] || '';
+}
+function hideCellTip() { $('cellTip').style.display = 'none'; }
+function bindCellTip(el, text) {
+  el.addEventListener('mouseenter', () => {
+    if (!text || el.scrollWidth <= el.clientWidth) return;
+    const tip = $('cellTip');
+    tip.textContent = text;
+    tip.style.display = 'block';
+    const r = el.getBoundingClientRect();
+    const x = Math.max(8, Math.min(r.left, innerWidth - tip.offsetWidth - 8));
+    const below = r.bottom + 4;
+    const y = below + tip.offsetHeight > innerHeight ? r.top - tip.offsetHeight - 4 : below;
+    tip.style.left = x + 'px';
+    tip.style.top = Math.max(8, y) + 'px';
+  });
+  el.addEventListener('mouseleave', hideCellTip);
+}
 let pvioPlate = '', pvioHpzl = '', pvioPage = 1, pvioPages = 1, pvioSeq = 0;
 async function loadPlateViolations(page) {
   const seq = ++pvioSeq;
   const box = $('plateVioBody');
+  hideCellTip();
   box.textContent = '查询中…';
   try {
     const qs = new URLSearchParams({ plate: pvioPlate, page: String(page) });
@@ -2899,11 +2949,19 @@ async function loadPlateViolations(page) {
       box.innerHTML = '<div class="muted">暂未查询到违法记录</div>';
     } else {
       const t = document.createElement('table');
-      t.className = 'hist-table';
+      t.className = 'hist-table pvio-table';
+      const cg = document.createElement('colgroup');
+      PVIO_WIDTHS.forEach(w => {
+        const c = document.createElement('col');
+        c.style.width = w;
+        cg.appendChild(c);
+      });
+      t.appendChild(cg);
       const head = document.createElement('tr');
       PVIO_COLS.forEach(([, label]) => {
         const th = document.createElement('th');
         th.textContent = label;
+        bindCellTip(th, label);
         head.appendChild(th);
       });
       t.appendChild(head);
@@ -2911,8 +2969,9 @@ async function loadPlateViolations(page) {
         const tr = document.createElement('tr');
         for (const [k] of PVIO_COLS) {
           const td = document.createElement('td');
-          td.textContent = k === 'status' ? [it.clbj, it.jkbj].filter(Boolean).join(' / ')
-            : (k === 'jdsbh' ? (it.jdsbh || '—') : (it[k] || ''));
+          const v = pvioVal(it, k);
+          td.textContent = v || '—';
+          if (v) bindCellTip(td, v);
           tr.appendChild(td);
         }
         t.appendChild(tr);
@@ -2945,6 +3004,7 @@ $('plateVioInput').addEventListener('keydown', e => {
 });
 $('plateVioPrev').onclick = () => loadPlateViolations(Math.max(1, pvioPage - 1));
 $('plateVioNext').onclick = () => loadPlateViolations(pvioPage + 1);
+addEventListener('scroll', hideCellTip, true);  // 表格/页面滚动时收起悬停提示
 $('tabHist').onclick = () => {
   view = 'history';
   applyChannel();
@@ -3077,7 +3137,9 @@ async function importArchive(it) {
   autoTime = '';
   $('notes').value = j.notes || '';
   localStorage.setItem('shjj_notes', $('notes').value);
-  if (j.lng != null && j.lat != null) {
+  const hasCoord = j.lng != null && j.lat != null && j.lng !== '' && j.lat !== '' &&
+                   Number.isFinite(+j.lng) && Number.isFinite(+j.lat);
+  if (hasCoord) {
     bd = { lng: +j.lng, lat: +j.lat };
     pin(bd.lat, bd.lng);
     $('coords').textContent = `GCJ02: ${bd.lng.toFixed(6)}, ${bd.lat.toFixed(6)}`;
@@ -3098,6 +3160,10 @@ async function importArchive(it) {
         updateAddrState();
       }
     }
+  } else if (j.address) {  // 网页通道存档没有坐标，只带地址文字
+    $('address').value = j.address;
+    localStorage.setItem('shjj_address', j.address);
+    updateAddrState();
   }
   view = 'report';
   applyChannel();
@@ -3146,10 +3212,8 @@ $('wLogin').onclick = async () => {
   setStatus('网页版登录成功');
 };
 refreshWebStatus();
-// 只有页面可见且窗口有焦点才算活跃；失焦/后台标签页不发心跳，让保活自然暂停
-function heartbeat() {
-  if (document.visibilityState === 'visible' && document.hasFocus()) refreshWebStatus();
-}
+// 页面还开着就发心跳（看门狗据此判断页面是否关闭）；active 标明是否可见且聚焦，保活据此暂停
+function heartbeat() { refreshWebStatus(); }
 setInterval(heartbeat, 60000);
 window.addEventListener('focus', refreshWebStatus);
 document.addEventListener('visibilitychange', () => {

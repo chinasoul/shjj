@@ -1,18 +1,9 @@
 #!/usr/bin/env python3
-"""本地地图选点，生成违法地址（address / lng / lat / roadlist）。
-
-打开 http://127.0.0.1:8765 ，在地图上点选位置，确认后写入 address.json。
-地图用 OSM/Leaflet，点击点即 GCJ02，与 App 地址控件的 GaoDeX/GaoDeY 一致；
-反查文字时才转成百度需要的 BD09。
-"""
+"""违法地址反查：交警道路库、高德/百度 POI 和坐标转换，供 app.py 调用。"""
 import json
 import math
-import os
-import threading
 import urllib.parse
 import urllib.request
-import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
 AK = "2AkvuZQ8OvoqWljmb7ycz4usRhhkbKqP"  # 随申办地址控件使用的百度地图 key，可在设置里替换
 
@@ -170,78 +161,6 @@ def police_candidates(lng, lat):
             "DDList": [road["DDMS"]], "XZQH": road["GXQX"], "from": "h5"}})
     return out
 
-PORT = 8765
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 仓库根目录（本文件在 scripts/ 下）
-OUT = os.path.join(ROOT, "address.json")
-
-HTML = r"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>选择违法地址</title>
-<link rel="stylesheet" href="/static/leaflet.css">
-<style>
-html,body,#map{height:100%;margin:0}
-#panel{position:absolute;z-index:1000;top:12px;left:12px;right:12px;background:#fff;
-padding:10px;border-radius:8px;box-shadow:0 2px 10px #0003;font:14px/1.5 sans-serif}
-#q{width:60%;padding:6px}
-#addr{width:100%;padding:6px;margin-top:6px;box-sizing:border-box}
-button{padding:6px 12px;margin-left:6px}
-#coords{color:#666;font-size:12px;margin-top:4px}
-</style></head><body>
-<div id="panel">
-  <input id="q" placeholder="搜索道路/地点，如：祥科路">
-  <button onclick="search()">搜索</button>
-  <button onclick="use()">使用此地址</button>
-  <input id="addr" placeholder="点击地图后自动填入地址，可手动修改">
-  <div id="coords">在地图上点选违法地点</div>
-</div>
-<div id="map"></div>
-<script src="/static/leaflet.js"></script>
-<script>
-const map = L.map('map').setView([31.2304, 121.4737], 13);
-L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-  {subdomains:'1234', maxZoom:18, attribution:'&copy; 高德地图'}).addTo(map);
-let marker=null, cur=null;
-function pin(lat,lng){
-  if(marker) map.removeLayer(marker);
-  marker = L.circleMarker([lat,lng],{radius:8,color:'#c00',fillOpacity:.7}).addTo(map);
-}
-map.on('click', async e=>{
-  pin(e.latlng.lat, e.latlng.lng);
-  cur = {lng:e.latlng.lng, lat:e.latlng.lat};
-  const r = await fetch('/regeo',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({lng:e.latlng.lng, lat:e.latlng.lat})});
-  const j = await r.json();
-  if(j.error){ document.getElementById('coords').textContent = j.error; return; }
-  document.getElementById('addr').value = j.address;
-  document.getElementById('coords').textContent =
-    'GCJ02: ' + cur.lng.toFixed(6) + ',' + cur.lat.toFixed(6);
-});
-async function search(){
-  const q = document.getElementById('q').value.trim();
-  if(!q) return;
-  const r = await fetch('/search',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({q})});
-  const j = await r.json();
-  if(j.error){ document.getElementById('coords').textContent = j.error; return; }
-  map.setView([j.lat, j.lng], 17);
-  pin(j.lat, j.lng);
-  cur = {lng:j.lng, lat:j.lat};
-  document.getElementById('addr').value = j.address;
-  document.getElementById('coords').textContent =
-    'GCJ02: ' + cur.lng.toFixed(6) + ',' + cur.lat.toFixed(6);
-}
-async function use(){
-  if(!cur){ alert('请先在地图上点选位置'); return; }
-  const address = document.getElementById('addr').value.trim();
-  if(!address){ alert('请填写地址'); return; }
-  await fetch('/done',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({address, lng:cur.lng, lat:cur.lat})});
-  document.getElementById('coords').textContent = '已保存 address.json，可以关闭页面';
-}
-</script></body></html>"""
-
-
 def baidu(url, params):
     params = dict(params, ak=AK, output="json")
     with urllib.request.urlopen(url + "?" + urllib.parse.urlencode(params), timeout=15) as r:
@@ -254,14 +173,6 @@ def convert(lng, lat, frm, to):
     if j.get("status") != 0:
         raise RuntimeError(j.get("message", "geoconv failed"))
     return j["result"][0]["x"], j["result"][0]["y"]
-
-
-def regeo(lng, lat):
-    j = baidu("https://api.map.baidu.com/reverse_geocoding/v3/",
-              {"location": f"{lat},{lng}", "coordtype": "bd09ll"})
-    if j.get("status") != 0:
-        raise RuntimeError(j.get("message", "regeo failed"))
-    return j["result"]["formatted_address"]
 
 
 def _dist(lng, lat, r):
@@ -293,8 +204,8 @@ def nearby_candidates(lng, lat, limit=3):
     return [name for name, _ in found[:limit]]
 
 
-def nearby_address(lng, lat):
-    c = nearby_candidates(lng, lat)
+def nearby_address(lng, lat, cands=None):
+    c = nearby_candidates(lng, lat) if cands is None else cands
     if c:
         return c[0]
     j = baidu("https://api.map.baidu.com/reverse_geocoding/v3/",
@@ -315,63 +226,3 @@ def place(q):
     r = j["results"][0]
     return r["name"], r.get("address", ""), r["location"]["lng"], r["location"]["lat"]
 
-
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        if self.path == "/":
-            self._send(200, HTML.encode(), "text/html; charset=utf-8")
-        elif self.path in ("/static/leaflet.js", "/static/leaflet.css"):
-            p = os.path.join(ROOT, self.path.lstrip("/"))
-            with open(p, "rb") as f:
-                ctype = "application/javascript" if p.endswith(".js") else "text/css"
-                self._send(200, f.read(), ctype)
-        else:
-            self._send(404, b"not found", "text/plain")
-
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0))
-        data = json.loads(self.rfile.read(n) or b"{}")
-        try:
-            if self.path == "/regeo":
-                lng, lat = convert(data["lng"], data["lat"], 3, 5)
-                self._send(200, json.dumps(
-                    {"address": regeo(lng, lat), "lng": lng, "lat": lat},
-                    ensure_ascii=False).encode())
-            elif self.path == "/search":
-                name, addr, lng, lat = place(data["q"])
-                glng, glat = convert(lng, lat, 5, 3)
-                self._send(200, json.dumps(
-                    {"address": (addr + " " + name).strip(), "lng": glng, "lat": glat,
-                     "bd_lng": lng, "bd_lat": lat}, ensure_ascii=False).encode())
-            elif self.path == "/done":
-                out = {"address": data["address"], "lng": f"{data['lng']:.6f}",
-                       "lat": f"{data['lat']:.6f}"}
-                out["roadlist"] = json.dumps(
-                    {"GaoDeMiaoShu": out["address"], "GaoDeX": out["lng"],
-                     "GaoDeY": out["lat"]}, ensure_ascii=False)
-                with open(OUT, "w", encoding="utf-8") as f:
-                    json.dump(out, f, ensure_ascii=False, indent=2)
-                print("已写入", OUT, json.dumps(out, ensure_ascii=False))
-                self._send(200, b'{"ok":true}')
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
-            else:
-                self._send(404, b"not found", "text/plain")
-        except Exception as e:
-            self._send(200, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
-
-
-if __name__ == "__main__":
-    srv = HTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"打开 http://127.0.0.1:{PORT} 选点，确认后写入 {OUT}")
-    webbrowser.open(f"http://127.0.0.1:{PORT}")
-    srv.serve_forever()
