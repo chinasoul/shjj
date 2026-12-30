@@ -1,4 +1,6 @@
-# 上海交警 · 违法视频举报
+## 2026-12-30日增加安卓app https://github.com/chinasoul/shjj/releases/download/0.1.0/shjj_0.1.0.apk
+
+
 
 ## 使用步骤
 
