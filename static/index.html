@@ -315,6 +315,21 @@
   .pvio-table { table-layout: fixed; }
   .pvio-table th, .pvio-table td { padding: 4px 5px; white-space: nowrap;
                                     overflow: hidden; text-overflow: ellipsis; }
+  #plateVioHist { margin: 6px 0 10px; gap: 6px; }
+  #plateVioHist button { padding: 2px 8px; font-size: 12px; margin: 0; }
+  .pvio-hist-item { display: inline-flex; align-items: center; }
+  .pvio-hist-item .tab { border-radius: 6px 0 0 6px; }
+  .pvio-hist-del { padding: 2px 6px; border-radius: 0 6px 6px 0; margin-left: -1px; color: var(--sub); }
+  /* 离线查询整体换成蓝色调，和在线查询明显区分（不加外层背景框） */
+  #histPanel.offline .card { background: #f7fbff; border-color: #b9d3ee; box-shadow: none; }
+  #histPanel.offline h2 { color: #1f4e79; }
+  #histPanel.offline .muted { color: #5b7a99; }
+  #histPanel.offline #histModeHint { color: #1f4e79; font-weight: 600; }
+  #histPanel.offline button { border-color: #9fc2e6; color: #1f4e79; background: #eef5fd; }
+  #histPanel.offline button:hover:not(:disabled) { border-color: #2f6fb0; color: #1f4e79; background: #e1eefb; }
+  #histPanel.offline button.active, #histPanel.offline button.active:hover { background: #2f6fb0; color: #fff; border-color: #2f6fb0; }
+  #histPanel.offline button.ghost { background: transparent; border-color: transparent; }
+  #histPanel.offline .hist-table th { background: #eef5fd; }
   .cell-tip { position: fixed; z-index: 4000; display: none; max-width: min(520px, 80vw);
               padding: 5px 8px; border-radius: 6px; background: #2b2722; color: #fff;
               font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-all;
@@ -590,9 +605,16 @@
 </div>
 
 <div id="histPanel" style="display:none">
+<div class="row" id="histMode">
+  <div class="seg">
+    <button type="button" class="tab active" id="histOnline">在线查询</button>
+    <button type="button" class="tab" id="histOffline">离线查询</button>
+  </div>
+  <span id="histModeHint" class="muted"></span>
+</div>
 <section class="card">
   <h2>网页平台记录 <span id="whistTotal" class="muted"></span></h2>
-  <div class="muted">需要先在「网页端举报」里登录；APP 通道提交的举报也能查到。</div>
+  <div id="whistHint" class="muted">需要先在「网页端举报」里登录；APP 通道提交的举报也能查到。</div>
   <div class="row">
     <input type="date" id="whistStart" style="flex:0 0 150px">
     <span class="muted">至</span>
@@ -600,7 +622,7 @@
     <button type="button" id="whistSearch">查询</button>
     <span id="whistRange" class="muted"></span>
   </div>
-  <div id="whistBody" style="max-height:60vh;overflow:auto"></div>
+  <div id="whistBody"></div>
   <div class="row" style="justify-content:space-between">
     <span id="whistPage" class="muted"></span>
     <span>
@@ -611,13 +633,13 @@
 </section>
 <section class="card">
   <h2>APP 记录 <span id="ahistTotal" class="muted"></span></h2>
-  <div class="muted">App 接口一次返回 20 条，点「下一页」加载；切回看过的页不会重新请求。需要先登录随申办或从设备读取 TGT。</div>
+  <div id="ahistHint" class="muted">App 接口一次返回 20 条，点「下一页」加载；切回看过的页不会重新请求。需要先登录随申办或从设备读取 TGT。</div>
   <div class="row" id="ahistTabs">
     <button type="button" class="tab ahist-tab active" data-tab="已采纳">已采纳</button>
     <button type="button" class="tab ahist-tab" data-tab="未采纳">未采纳</button>
     <button type="button" class="tab ahist-tab" data-tab="审核中">审核中</button>
   </div>
-  <div id="ahistBody" style="max-height:60vh;overflow:auto"></div>
+  <div id="ahistBody"></div>
   <div class="row" style="justify-content:space-between">
     <span id="ahistPage" class="muted"></span>
     <span>
@@ -628,15 +650,16 @@
 </section>
 <section class="card">
   <h2>车辆违法查询 <span id="plateVioTotal" class="muted"></span></h2>
-  <div class="muted">支持沪牌，需TGT。</div>
-  <div class="row">
+  <div id="pvioHint" class="muted">支持沪牌，需TGT。</div>
+  <div class="row" id="plateVioQuery">
     <div class="plate" style="flex:0 0 260px">
       <button type="button" class="sfjc-btn" disabled>沪 ▾</button>
       <input id="plateVioInput" maxlength="7" style="min-width:0">
     </div>
     <button type="button" id="plateVioSearch">查询</button>
   </div>
-  <div id="plateVioBody" style="max-height:60vh;overflow:auto"></div>
+  <div class="row" id="plateVioHist" style="display:none"></div>
+  <div id="plateVioBody"></div>
   <div class="row" style="justify-content:space-between">
     <span id="plateVioPage" class="muted"></span>
     <span>
@@ -2699,6 +2722,7 @@ let whistPage = 1, whistTotal = 0, whistStart = '', whistEnd = '';
 const dayStr = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000)
   .toISOString().slice(0, 10);
 function applyWhistDates() {
+  if (histOffline) return;  // 离线默认查全部，日期留空不过滤
   // 默认今年 1 月 1 日至今：半年区间会漏掉年初的记录（实测 143 条里 5 月前的都查不到）
   if (!$('whistStart').value)
     $('whistStart').value = new Date().getFullYear() + '-01-01';
@@ -2711,20 +2735,30 @@ const WHIST_COLS = [['time', '违法时间'], ['place', '违法地点'], ['wfxw'
                     ['result', '审核结果'], ['note', '备注']];
 // 官方接口自己分页（每页 10 条）；这里按需往下拉，攒够了在本地按 WHIST_PER 条一页显示
 const WHIST_PER = 10;
+let histOffline = localStorage.getItem('shjj_hist_offline') === '1';
 let whistItems = [], whistNextSp = 1, whistRangeText = '';
 async function loadHistory(page) {
-  setStatus('查询历史举报…');
+  if (!histOffline) setStatus('查询历史举报…');
   try {
     while (whistNextSp === 1 || whistItems.length < Math.min(page * WHIST_PER, whistTotal)) {
       const qs = new URLSearchParams({ page: String(whistNextSp) });
+      if (histOffline) qs.set('offline', '1');
       if (whistStart) qs.set('start', whistStart);
       if (whistEnd) qs.set('end', whistEnd);
       const r = await F('/api/whistory?' + qs.toString());
-      if (!r.ok) return setStatus('查询失败：HTTP ' + r.status + '（服务可能未重启）');
+      if (!r.ok) {
+        if (histOffline) $('whistBody').textContent = '查询失败：HTTP ' + r.status;
+        else setStatus('查询失败：HTTP ' + r.status + '（服务可能未重启）');
+        return;
+      }
       const j = await r.json();
-      if (!j.ok) return setStatus('查询失败：' + j.error);
+      if (!j.ok) {
+        if (histOffline) $('whistBody').textContent = '查询失败：' + j.error;
+        else setStatus('查询失败：' + j.error);
+        return;
+      }
       whistTotal = j.total || 0;
-      whistRangeText = (j.start || '') + ' ~ ' + (j.end || '');
+      whistRangeText = (j.start || j.end) ? ((j.start || '') + ' ~ ' + (j.end || '')) : '';
       whistItems.push(...(j.items || []));
       whistNextSp++;
       if (!(j.items || []).length) break;  // total 不准时别死循环
@@ -2756,7 +2790,7 @@ async function loadHistory(page) {
     } else {
       const p = document.createElement('div');
       p.className = 'muted';
-      p.textContent = '没有记录';
+      p.textContent = histOffline ? '本地没有记录' : '没有记录';
       box.appendChild(p);
     }
     const pages = Math.max(1, Math.ceil(Math.max(whistTotal, whistItems.length) / WHIST_PER));
@@ -2765,14 +2799,15 @@ async function loadHistory(page) {
     $('whistPage').textContent = '第 ' + whistPage + ' / ' + pages + ' 页';
     $('whistPrev').disabled = whistPage <= 1;
     $('whistNext').disabled = whistPage >= pages;
-    setStatus('查询完成' + (whistTotal ? '，共 ' + whistTotal + ' 条' : ''));
+    if (!histOffline) setStatus('查询完成' + (whistTotal ? '，共 ' + whistTotal + ' 条' : ''));
     loadArchive();  // 官方状态刚更新，存档里的「状态」跟着刷新
   } catch (e) {
-    setStatus('查询异常：' + e);
+    if (histOffline) $('whistBody').textContent = '查询异常：' + e;
+    else setStatus('查询异常：' + e);
   }
 }
 $('whistSearch').onclick = () => {
-  if (!webLoggedIn) return setStatus('请先到「网页端举报」登录网页版，再回来查询');
+  if (!histOffline && !webLoggedIn) return setStatus('请先到「网页端举报」登录网页版，再回来查询');
   applyWhistDates();
   whistItems = []; whistNextSp = 1; whistTotal = 0;  // 换了日期范围，重新拉
   loadHistory(1);
@@ -2801,7 +2836,8 @@ const ahistCache = (() => {
 let ahistTab = '已采纳', ahistPage = 1, ahistLoading = false;
 
 function ahistOf(tab) {
-  return ahistCache[tab] ||= { pages: {}, meta: null };
+  const k = (histOffline ? 'offline|' : '') + tab;
+  return ahistCache[k] ||= { pages: {}, meta: null };
 }
 
 function saveAhist() {
@@ -2819,8 +2855,9 @@ async function loadAppHistory(page, force) {
   const box = $('ahistBody');
   if (!c.pages[page]) box.textContent = '加载中…';
   try {
-    const j = await parseJson(await F('/api/ahistory?' +
-      new URLSearchParams({ tab: ahistTab, page: String(page) })));
+    const qs = new URLSearchParams({ tab: ahistTab, page: String(page) });
+    if (histOffline) qs.set('offline', '1');
+    const j = await parseJson(await F('/api/ahistory?' + qs.toString()));
     if (!j.ok) {
       box.textContent = '加载失败：' + (j.expired ? 'TGT 已失效，请登录随申办' : j.error);
       return;
@@ -2844,7 +2881,7 @@ function renderAppHistory() {
   const box = $('ahistBody');
   box.textContent = '';
   if (!items.length) {
-    box.innerHTML = '<div class="muted">没有记录</div>';
+    box.innerHTML = '<div class="muted">' + (histOffline ? '本地没有记录' : '没有记录') + '</div>';
   } else {
     const t = document.createElement('table');
     t.className = 'hist-table';
@@ -2890,8 +2927,8 @@ document.querySelectorAll('.ahist-tab').forEach(btn => {
     const same = btn.dataset.tab === ahistTab;
     document.querySelectorAll('.ahist-tab').forEach(b => b.classList.toggle('active', b === btn));
     ahistTab = btn.dataset.tab;
-    // 再点当前 tab 才强制刷新，其余情况用缓存
-    loadAppHistory(1, same);
+    // 再点当前 tab 才强制刷新，其余情况用缓存；离线模式每次都重读本地最新
+    loadAppHistory(1, same || histOffline);
   };
 });
 $('ahistPrev').onclick = () => loadAppHistory(Math.max(1, ahistPage - 1));
@@ -2932,6 +2969,7 @@ async function loadPlateViolations(page) {
   box.textContent = '查询中…';
   try {
     const qs = new URLSearchParams({ plate: pvioPlate, page: String(page) });
+    if (histOffline) qs.set('offline', '1');
     if (pvioHpzl) qs.set('hpzl', pvioHpzl);
     const j = await parseJson(await F('/api/plate_violations?' + qs.toString()));
     if (seq !== pvioSeq) return;
@@ -2946,7 +2984,7 @@ async function loadPlateViolations(page) {
     $('plateVioTotal').textContent = j.count ? `共 ${j.count} 条` : '无记录';
     box.textContent = '';
     if (!items.length) {
-      box.innerHTML = '<div class="muted">暂未查询到违法记录</div>';
+      box.innerHTML = '<div class="muted">' + (histOffline ? '本地没有该车牌的查询记录' : '暂未查询到违法记录') + '</div>';
     } else {
       const t = document.createElement('table');
       t.className = 'hist-table pvio-table';
@@ -2985,10 +3023,76 @@ async function loadPlateViolations(page) {
     if (seq === pvioSeq) box.textContent = '查询异常：' + e;
   }
 }
-function queryPlateViolations() {
-  const rest = $('plateVioInput').value.replace(/\s+/g, '').toUpperCase().replace(/^沪/, '');
-  if (!rest) return setStatus('请输入车牌号');
-  pvioPlate = '沪' + rest;
+const PVIO_HIST_KEY = 'shjj_pvio_plates';
+const PVIO_HIST_SHOW = 10;
+let pvioHistExpanded = false;
+function pvioHist() {
+  try { return JSON.parse(localStorage.getItem(PVIO_HIST_KEY) || '[]'); } catch (e) { return []; }
+}
+function rememberPvioPlate(plate) {
+  const h = [plate, ...pvioHist().filter(x => x !== plate)];
+  try { localStorage.setItem(PVIO_HIST_KEY, JSON.stringify(h)); } catch (e) {}
+  renderPvioHist();
+}
+function deletePvioHist(plate) {
+  const h = pvioHist().filter(x => x !== plate);
+  try { localStorage.setItem(PVIO_HIST_KEY, JSON.stringify(h)); } catch (e) {}
+  if (h.length <= PVIO_HIST_SHOW) pvioHistExpanded = false;
+  renderPvioHist();
+}
+function renderPvioHist() {
+  const box = $('plateVioHist');
+  const h = pvioHist();
+  box.textContent = '';
+  if (!h.length) {
+    if (!histOffline) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    const label = document.createElement('span');
+    label.className = 'muted';
+    label.textContent = '查询历史：暂无';
+    box.appendChild(label);
+    return;
+  }
+  box.style.display = '';
+  const label = document.createElement('span');
+  label.className = 'muted';
+  label.textContent = '查询历史：';
+  box.appendChild(label);
+  const shown = pvioHistExpanded ? h : h.slice(0, PVIO_HIST_SHOW);
+  shown.forEach(p => {
+    const wrap = document.createElement('span');
+    wrap.className = 'pvio-hist-item';
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tab';
+    b.textContent = p;
+    b.onclick = () => queryPlateViolations(p, !histOffline);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'pvio-hist-del';
+    del.textContent = '×';
+    del.title = '删除 ' + p;
+    del.onclick = () => deletePvioHist(p);
+    wrap.append(b, del);
+    box.appendChild(wrap);
+  });
+  if (h.length > PVIO_HIST_SHOW) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'ghost';
+    more.textContent = pvioHistExpanded ? '收起' : `更多（${h.length}）`;
+    more.onclick = () => { pvioHistExpanded = !pvioHistExpanded; renderPvioHist(); };
+    box.appendChild(more);
+  }
+}
+function queryPlateViolations(plate, remember = true) {
+  if (!plate) {
+    const rest = $('plateVioInput').value.replace(/\s+/g, '').toUpperCase().replace(/^沪/, '');
+    if (!rest) return setStatus('请输入车牌号');
+    plate = '沪' + rest;
+  }
+  pvioPlate = plate;
+  if (remember) rememberPvioPlate(pvioPlate);
   pvioHpzl = '';
   pvioPage = 1;
   pvioPages = 1;
@@ -2998,16 +3102,79 @@ function queryPlateViolations() {
   $('plateVioNext').disabled = true;
   loadPlateViolations(1);
 }
-$('plateVioSearch').onclick = queryPlateViolations;
+$('plateVioSearch').onclick = () => queryPlateViolations();
 $('plateVioInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') queryPlateViolations();
 });
 $('plateVioPrev').onclick = () => loadPlateViolations(Math.max(1, pvioPage - 1));
 $('plateVioNext').onclick = () => loadPlateViolations(pvioPage + 1);
+renderPvioHist();
+applyHistMode();
 addEventListener('scroll', hideCellTip, true);  // 表格/页面滚动时收起悬停提示
+function applyHistMode() {
+  $('histPanel').classList.toggle('offline', histOffline);
+  $('plateVioQuery').style.display = histOffline ? 'none' : '';
+  $('histOnline').classList.toggle('active', !histOffline);
+  $('histOffline').classList.toggle('active', histOffline);
+  $('histModeHint').textContent = histOffline
+    ? '离线查询：不联网，只查本地已保存的查询结果'
+    : '在线查询：从官方接口查询，结果自动增量保存到本地';
+  $('whistHint').textContent = histOffline
+    ? '离线查询：显示本地保存的网页平台记录，可按违法时间筛选。'
+    : '需要先在「网页端举报」里登录；APP 通道提交的举报也能查到。';
+  $('ahistHint').textContent = histOffline
+    ? '离线查询：显示本地保存的 APP 记录，按上方分类筛选。'
+    : 'App 接口一次返回 20 条，点「下一页」加载；切回看过的页不会重新请求。需要先登录随申办或从设备读取 TGT。';
+  $('pvioHint').textContent = histOffline
+    ? '离线查询：点击下方查询历史查看本地保存的违法记录。'
+    : '支持沪牌，需TGT。';
+}
+function loadOfflineAll() {
+  whistItems = []; whistNextSp = 1; whistTotal = 0; whistPage = 1;
+  $('whistBody').textContent = '加载中…';
+  loadHistory(1);
+  loadAppHistory(1, true);
+  const h = pvioHist();
+  if (h.length) {
+    queryPlateViolations(h[0], false);
+  } else {
+    pvioPlate = '';
+    $('plateVioBody').textContent = '';
+    $('plateVioTotal').textContent = '';
+    $('plateVioPage').textContent = '';
+    $('plateVioPrev').disabled = true;
+    $('plateVioNext').disabled = true;
+    renderPvioHist();
+  }
+}
+function setHistMode(offline) {
+  histOffline = offline;
+  localStorage.setItem('shjj_hist_offline', offline ? '1' : '0');
+  applyHistMode();
+  whistItems = []; whistNextSp = 1; whistTotal = 0;
+  for (const id of ['whistBody', 'whistTotal', 'whistPage', 'whistRange',
+                    'ahistBody', 'plateVioBody', 'plateVioTotal', 'plateVioPage'])
+    $(id).textContent = '';
+  $('plateVioPrev').disabled = true;
+  $('plateVioNext').disabled = true;
+  if (offline) {
+    $('whistStart').value = '';
+    $('whistEnd').value = '';
+    loadOfflineAll();
+    return;
+  }
+  applyWhistDates();
+  $('whistBody').textContent = webLoggedIn
+    ? '点「查询」加载网页平台记录。'
+    : '未登录网页版：先到「网页端举报」登录，再回来点「查询」。';
+  if (!ahistOf(ahistTab).pages[1]) loadAppHistory(1);
+}
+$('histOnline').onclick = () => { if (histOffline) setHistMode(false); };
+$('histOffline').onclick = () => { if (!histOffline) setHistMode(true); };
 $('tabHist').onclick = () => {
   view = 'history';
   applyChannel();
+  if (histOffline) { loadOfflineAll(); return; }
   applyWhistDates();  // 只填默认日期，官方记录要用户自己点「查询」
   if (!whistItems.length) $('whistBody').textContent = webLoggedIn
     ? '点「查询」加载网页平台记录。'

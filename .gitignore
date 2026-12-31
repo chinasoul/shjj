@@ -9,6 +9,8 @@ work/
 apk/
 *.pt
 config.json
+queries.json*
+queries.db*
 address.json
 .ua_profile.json
 *.log

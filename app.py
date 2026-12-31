@@ -34,6 +34,7 @@ from flask import Flask, abort, g, jsonify, request, send_file, send_from_direct
 import shweb
 from pick_address import (amap_candidates, convert, lmkj_post, nearby_address,
                           nearby_candidates, place, police_candidates, set_ak, set_amap_key)
+from query_store import QueryStore
 from shjj_report import (api, keygen, list_devices, pull_tgt, set_adb, upload_video,
                          history_list, history_stat, plate_violations, HISTORY_TABS,
                          get_captcha as shsmy_captcha, login as shsmy_login,
@@ -50,6 +51,77 @@ REPORTS = os.path.join(ROOT, "reports")  # 提交成功的片段和举报信息�
 PARTS = os.path.join(ROOT, "parts")  # 页面选的原始视频副本：每个只传一次，删视频/提交成功/关页面时由页面删掉
 for _d in (UPLOADS, CLIPS, PROXIES, REPORTS, PARTS):
     os.makedirs(_d, exist_ok=True)
+
+QUERY_STORE = QueryStore(os.path.join(ROOT, "queries.db"),
+                         os.path.join(ROOT, "queries.json"))  # 查询结果增量存档
+
+
+def _app_history_key(r):
+    if r.get("id"):
+        return str(r["id"])
+    return "|".join(str(r.get(k, "")) for k in ("hphm", "jbsj", "wfsj", "wfdd", "wfxw"))
+
+
+def _plate_vio_key(plate):
+    def key(r):
+        if r.get("wfbh"):
+            return plate + "|" + str(r["wfbh"])
+        return plate + "|" + "|".join(str(r.get(k, "")) for k in ("wfsj", "wfms", "wfdz"))
+    return key
+
+
+def _day_arg(s):
+    s = (s or "").strip()
+    return s if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s) else ""
+
+
+def _page_arg(v, default=1):
+    try:
+        return max(1, int(v))
+    except (TypeError, ValueError):
+        return default
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _paginate(items, page, size):
+    page = max(1, page)
+    start = (page - 1) * size
+    return items[start:start + size], len(items), page
+
+
+def _offline_web_history(start, end):
+    items = QUERY_STORE.load("web_history")
+    if start:
+        items = [r for r in items if str(r.get("time", ""))[:10] >= start]
+    if end:
+        items = [r for r in items if str(r.get("time", ""))[:10] <= end]
+    items.sort(key=lambda r: str(r.get("reported") or r.get("time") or ""), reverse=True)
+    return items
+
+
+def _offline_app_history(tab, page, size):
+    all_items = QUERY_STORE.load("app_history")
+    counts = {t: sum(1 for r in all_items if r.get("tab") == t) for t in HISTORY_TABS}
+    items = [r for r in all_items if r.get("tab") == tab]
+    items.sort(key=lambda r: _num(r.get("jbsj")), reverse=True)
+    page_items, total, page = _paginate(items, page, size)
+    return {"videoResult": page_items, "count": len(all_items),
+            "agreeCount": counts["已采纳"], "disagreeCount": counts["未采纳"],
+            "pageNo": page, "pageNoTotal": max(1, (total + size - 1) // size)}
+
+
+def _offline_plate_violations(plate, page):
+    items = [r for r in QUERY_STORE.load("plate_violations") if r.get("plate") == plate]
+    items.sort(key=lambda r: str(r.get("wfsj") or ""), reverse=True)
+    page_items, total, page = _paginate(items, page, 10)
+    return {"vios": page_items, "pageNo": page,
+            "pagecount": max(1, (total + 9) // 10), "count": total, "hpzl": ""}
 
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 DEFAULT_CONFIG = {"ffmpeg": "ffmpeg", "adb": "adb", "exiftool": "exiftool",
@@ -1488,10 +1560,19 @@ def wroads():
 
 @app.get("/api/whistory")
 def whistory():
+    if request.args.get("offline") == "1":
+        start = _day_arg(request.args.get("start", ""))
+        end = _day_arg(request.args.get("end", ""))
+        items = _offline_web_history(start, end)
+        page_items, total, page = _paginate(items, _page_arg(request.args.get("page")), 10)
+        return jsonify({"ok": True, "total": total, "page": page, "items": page_items,
+                        "start": start, "end": end})
     try:
-        return jsonify({"ok": True, **shweb.history(
-            request.args.get("page", 1),
-            request.args.get("start", ""), request.args.get("end", ""))})
+        d = shweb.history(request.args.get("page", 1),
+                          request.args.get("start", ""), request.args.get("end", ""))
+        QUERY_STORE.merge("web_history", d.get("items") or [],
+                          lambda r: str(r.get("id") or ""))
+        return jsonify({"ok": True, **d})
     except Exception as e:
         wlog.exception("whistory POST /jb/spjbDetailquery failed")
         return fail(e)
@@ -1500,15 +1581,21 @@ def whistory():
 @app.get("/api/ahistory")
 def ahistory():
     """App 通道的举报历史：lsjbcx 一次 20 条、按 pageno 翻页，按 tab 分开查。"""
-    tgt = request.args.get("tgt") or CONFIG["tgt"]
-    if not tgt:
-        return fail("缺少 TGT：请先在设置里填写或从设备读取")
     tab = request.args.get("tab", "已采纳")
     if tab not in HISTORY_TABS:
         return fail("tab 只能是：" + "、".join(HISTORY_TABS))
+    if request.args.get("offline") == "1":
+        size = _page_arg(request.args.get("size"), 20)
+        return jsonify({"ok": True, **_offline_app_history(
+            tab, _page_arg(request.args.get("page")), size)})
+    tgt = request.args.get("tgt") or CONFIG["tgt"]
+    if not tgt:
+        return fail("缺少 TGT：请先在设置里填写或从设备读取")
     try:
         d = history_list(tgt, HISTORY_TABS[tab], request.args.get("page", 1),
                          request.args.get("size", 20))
+        items = [{**it, "tab": tab} for it in (d.get("videoResult") or [])]
+        QUERY_STORE.merge("app_history", items, _app_history_key)
         return jsonify({"ok": True, **d})
     except Exception as e:
         alog.exception("ahistory lsjbcx failed")
@@ -1518,13 +1605,20 @@ def ahistory():
 @app.get("/api/plate_violations")
 def plate_violations_query():
     """按车牌查上海交警违法记录（不要求绑定车辆）。"""
+    plate = re.sub(r"\s+", "", request.args.get("plate", "")).upper()
+    if request.args.get("offline") == "1":
+        if not re.match(r"^沪[A-Z][A-Z0-9]{5,6}$", plate):
+            return fail("车牌格式不对")
+        return jsonify({"ok": True, **_offline_plate_violations(
+            plate, _page_arg(request.args.get("page")))})
     tgt = CONFIG["tgt"]
     if not tgt:
         return fail("缺少 TGT：请先在设置里填写或从设备读取")
     try:
-        d = plate_violations(tgt, request.args.get("plate", ""),
-                             request.args.get("page", "1"),
+        d = plate_violations(tgt, plate, request.args.get("page", "1"),
                              request.args.get("hpzl") or None)
+        items = [{**it, "plate": plate} for it in (d.get("vios") or [])]
+        QUERY_STORE.merge("plate_violations", items, _plate_vio_key(plate))
         return jsonify({"ok": True, **d})
     except ValueError as e:
         return fail(e)

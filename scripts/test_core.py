@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """纯函数自检：python scripts/test_core.py（不联网、不动真实上传/存档目录）。"""
+import json
 import os
 import struct
 import sys
@@ -49,6 +50,27 @@ def test_freegps():
     assert pts[0][0] == 0 and abs(pts[0][1] - 31.23) < 1e-3 and abs(pts[0][2] - 121.47) < 1e-3
     assert pts[1][0] == 2 and pts[1][1] < 0 and pts[1][2] < 0
     assert app._freegps("/nonexistent/file") == []
+
+
+def test_query_store():
+    from query_store import QueryStore
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "queries.db")
+        qs = QueryStore(p)
+        key = lambda r: r.get("id", "")
+        qs.merge("web_history", [{"id": "a", "status": "审核中", "note": "x"}], key)
+        qs.merge("web_history", [{"id": "a", "status": "已采纳"},
+                                 {"id": "b", "status": "未采纳"}], key)
+        qs.merge("web_history", [], key)
+        got = {r["id"]: r for r in QueryStore(p).load("web_history")}
+        assert got["a"] == {"id": "a", "status": "已采纳", "note": "x"}
+        assert got["b"]["status"] == "未采纳"
+        legacy = os.path.join(d, "queries.json")
+        with open(legacy, "w", encoding="utf-8") as f:
+            json.dump({"app_history": {"k": {"id": "k", "tab": "已采纳"}}}, f)
+        qs2 = QueryStore(os.path.join(d, "q2.db"), legacy)
+        assert qs2.load("app_history")[0]["id"] == "k"
+        assert not os.path.exists(legacy) and os.path.exists(legacy + ".migrated")
 
 
 def test_misc():
